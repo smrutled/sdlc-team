@@ -1,0 +1,7 @@
+{
+  "key": "DEMO-12",
+  "fields": {
+    "summary": "Add integer clamp and ASCII slug generation",
+    "description": "Implement both independent requests. Keep the existing public helpers. Add tests for clamp in test_numbers.py and slugify in test_text.py."
+  }
+}

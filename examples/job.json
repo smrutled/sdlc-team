@@ -1,0 +1,12 @@
+{
+  "acceptance": [
+    "clamp(value, low, high) returns low for smaller integers, high for larger integers, and value for integers in range.",
+    "slugify(text) lowercases ASCII words and uses a single hyphen between them, without leading or trailing hyphens.",
+    "The Python unittest suite exercises both functions including boundary cases."
+  ],
+  "focus": ["numbers_tool.py", "text_tool.py", "test_numbers.py", "test_text.py"],
+  "write_paths": ["numbers_tool.py", "text_tool.py", "test_numbers.py", "test_text.py"],
+  "documents": ["rules.md"],
+  "target_branch": "main",
+  "checks": [{"name": "Unit tests", "argv": ["{python}", "-m", "unittest", "discover", "-v"], "timeout": 30}]
+}

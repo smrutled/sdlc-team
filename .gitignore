@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+.sdlc-runs/
+.copilot-sdlc/
+.venv/
+*.local.json
+local-tickets/

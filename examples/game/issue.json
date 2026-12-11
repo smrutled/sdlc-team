@@ -1,0 +1,7 @@
+{
+  "key": "DEMO-24",
+  "fields": {
+    "summary": "Implement Lantern Courier, a terminal puzzle game",
+    "description": "Build a deterministic Python terminal puzzle in which a courier must collect both parcels and reach the gate within eight moves. Implement the supplied interface and rules. Update the README with play instructions. Keep the acceptance tests intact."
+  }
+}

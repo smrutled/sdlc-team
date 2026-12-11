@@ -1,0 +1,7 @@
+# Lantern Courier
+
+Use the Python standard library. The board coordinates are zero-based `(row, column)`. The four static rows are `S..#`, `.#P.`, `.P.E`, `....`. The courier starts at `S`, `#` is a wall, `P` is a parcel, and `E` is the gate. Show the player as `@`, empty or visited start cells as `.`, and collected parcel cells as `.` when the player leaves them.
+
+The engine in `game.py` exports `new_game()`, `step(state, command)`, and `render(state)`. The state exposes `position`, `moves`, `collected` (an integer), and `status` (`playing`, `won`, `lost`, or `quit`). `step` returns a new state or an unchanged state and never mutates the input. Normalize commands using strip and lowercase, then apply w/a/s/d to move up/left/down/right. `q` quits. Invalid, wall, and out-of-bounds commands consume no move. Entering an uncollected parcel collects it once. Entering the gate wins only after collecting both parcels. A win takes precedence if the last legal move also uses the eighth move. Eight legal moves without winning loses. Terminal states stay terminal. The first four lines of `render(state)` show the exact board.
+
+`play.py` is a simple entry point with a main guard. Display controls, board, collected count and moves left. Accept one command per input line. Print `Delivered!`, `Out of moves.`, or `Goodbye.` on win, loss, or quit, respectively. EOF behaves like quit and returns exit code 0.

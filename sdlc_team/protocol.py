@@ -1,0 +1,127 @@
+import re
+
+from .common import Blocked, fields, paths, string, strings
+from .repository import MAX_FILE
+
+
+WORKERS = {"feature-dev", "bug-hunter", "misc"}
+
+
+def overlap(left, right):
+    a, b = left.casefold(), right.casefold()
+    return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+
+def plan_tasks(response, snapshot, authorized, documents=()):
+    fields(response, ("tasks",))
+    tasks = response["tasks"]
+    if not isinstance(tasks, list) or not 1 <= len(tasks) <= 12:
+        raise Blocked("A plan needs between one and twelve tickets")
+    prior = {}
+    ancestors = {}
+    for task in tasks:
+        fields(task, ("id", "role", "title", "acceptance", "depends_on", "read", "write"))
+        ticket = string(task["id"], 24)
+        if not re.fullmatch(r"[a-z][a-z0-9-]*", ticket) or ticket in prior:
+            raise Blocked(f"Invalid or duplicate ticket ID {ticket!r}")
+        if string(task["role"]) not in WORKERS:
+            raise Blocked(f"Invalid specialist for {ticket}")
+        string(task["title"], 120)
+        criteria = strings(task["acceptance"], 12, 600)
+        deps = strings(task["depends_on"], 12, 24)
+        read, write = paths(task["read"]), paths(task["write"])
+        if not criteria or not write or len(deps) != len(set(deps)) or any(dep not in prior for dep in deps):
+            raise Blocked(f"{ticket} needs criteria, edit paths, and unique dependencies listed earlier in the plan")
+        if authorized and any(path not in authorized for path in write):
+            raise Blocked(f"{ticket} requests writes outside the job's write_paths")
+        if any(overlap(a, b) for index, a in enumerate(write) for b in write[index + 1:]):
+            raise Blocked(f"{ticket} lists conflicting output paths")
+        lineage = set(deps)
+        for dep in deps:
+            lineage.update(ancestors[dep])
+        inherited = {path for dep in lineage for path in prior[dep]["write"]}
+        for path in read:
+            if path not in inherited and (path not in documents or path in snapshot.entries):
+                snapshot.read(path)
+        for path in write:
+            snapshot.read(path, missing=True)
+        for earlier, other in prior.items():
+            if earlier in lineage:
+                continue
+            conflicts = (any(overlap(a, b) for a in write for b in other["write"] + other["read"])
+                         or any(overlap(a, b) for a in read for b in other["write"]))
+            if conflicts:
+                raise Blocked(f"{ticket} and {earlier} share paths and must be ordered by a dependency")
+        prior[ticket] = task
+        ancestors[ticket] = lineage
+    return tasks
+
+
+def edits(response, original, allowed):
+    fields(response, ("summary", "edits"))
+    string(response["summary"], 1000)
+    operations = response["edits"]
+    if not isinstance(operations, list) or not 1 <= len(operations) <= 40:
+        raise Blocked("Expected 1 to 40 edits")
+    updated = dict(original)
+    for edit in operations:
+        fields(edit, ("op", "path"), ("old", "text"))
+        op, path = edit["op"], edit["path"]
+        if not isinstance(path, str) or path not in allowed:
+            raise Blocked(f"Edit path {path!r} is outside the assigned write paths. Use only {', '.join(allowed)}")
+        current = updated[path]
+        if op == "replace":
+            fields(edit, ("op", "path", "old", "text"))
+            old = string(edit["old"], MAX_FILE)
+            if current is None or current.count(old) != 1:
+                raise Blocked(f"The replacement anchor must occur exactly once in {path}")
+            updated[path] = current.replace(old, edit_text(edit["text"]), 1)
+        elif op == "create":
+            fields(edit, ("op", "path", "text"))
+            if current is not None:
+                raise Blocked(f"Create requires a new path: {path}")
+            updated[path] = edit_text(edit["text"])
+        elif op == "delete":
+            fields(edit, ("op", "path"))
+            if current is None:
+                raise Blocked(f"Delete requires an existing file: {path}")
+            updated[path] = None
+        else:
+            raise Blocked("The edit operation must be create, replace or delete")
+        if updated[path] is not None and len(updated[path].encode("utf-8")) > MAX_FILE:
+            raise Blocked(f"The result for {path} exceeds {MAX_FILE} bytes")
+    changes = {path: value for path, value in updated.items() if value != original[path]}
+    if not changes:
+        raise Blocked("The edits produce no changes")
+    return changes
+
+
+def edit_text(value):
+    if not isinstance(value, str) or "\0" in value:
+        raise Blocked("Edit text must be a UTF-8 string without NUL characters")
+    try:
+        value.encode("utf-8")
+    except UnicodeError as error:
+        raise Blocked("Edit text contains invalid Unicode") from error
+    return value
+
+
+def review(response, payload):
+    fields(response, ("verdict", "findings", "summary"))
+    string(response["summary"], 1800)
+    if response["verdict"] not in ("pass", "changes_requested"):
+        raise Blocked("Review verdict must be pass or changes_requested")
+    findings = response["findings"]
+    if not isinstance(findings, list) or len(findings) > 12 or bool(findings) != (response["verdict"] == "changes_requested"):
+        raise Blocked("A review needs findings if and only if it requests changes")
+    evidence = [payload["diff"], *[item or "" for item in payload["candidate_files"].values()],
+                *payload["job"]["acceptance"], *payload["job"].get("documents", {}).values(),
+                *[check["output_tail"] for check in payload["proof"]["checks"]]]
+    for finding in findings:
+        fields(finding, ("location", "problem", "quote"))
+        string(finding["location"], 300)
+        string(finding["problem"], 1200)
+        quote = string(finding["quote"], 500)
+        if not any(quote in source for source in evidence):
+            raise Blocked(f"Review quote for {finding['location']!r} did not occur in the supplied evidence")
+    return response

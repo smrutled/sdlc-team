@@ -1,0 +1,15 @@
+{
+  "acceptance": [
+    "The starter-board map, movement, pickup, win, loss, and quit behavior match the attached game specification and committed operator tests.",
+    "python play.py provides a playable standard-library terminal UI with the board, controls, progress, and terminal messages. EOF exits cleanly.",
+    "The README explains how to run the game, controls, goal, and the eight-move limit."
+  ],
+  "focus": ["test_acceptance.py", "README.md"],
+  "write_paths": ["game.py", "play.py", "README.md"],
+  "documents": ["game-spec.md"],
+  "target_branch": "main",
+  "checks": [
+    {"name": "Operator acceptance tests", "argv": ["{python}", "-m", "unittest", "-v", "test_acceptance"], "timeout": 30},
+    {"name": "Python compilation", "argv": ["{python}", "-m", "py_compile", "game.py", "play.py"], "timeout": 30}
+  ]
+}

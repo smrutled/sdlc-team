@@ -1,0 +1,7 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "sdlc-team",
+  "version": "0.2.0",
+  "description": "Plan, implement, independently verify, and prepare Git changes for human review",
+  "keywords": ["sdlc", "copilot", "ticket", "git"]
+}

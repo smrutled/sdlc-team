@@ -1,0 +1,7 @@
+{
+  "focus": ["numbers_tool.py", "text_tool.py", "test_numbers.py", "test_text.py"],
+  "write_paths": ["numbers_tool.py", "text_tool.py", "test_numbers.py", "test_text.py"],
+  "documents": ["rules.md"],
+  "target_branch": "main",
+  "checks": [{"name": "Unit tests", "argv": ["{python}", "-m", "unittest", "discover", "-v"], "timeout": 30}]
+}

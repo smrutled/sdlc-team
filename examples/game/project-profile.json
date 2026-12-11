@@ -1,0 +1,10 @@
+{
+  "focus": ["test_acceptance.py", "README.md"],
+  "write_paths": ["game.py", "play.py", "README.md"],
+  "documents": ["game-spec.md"],
+  "target_branch": "main",
+  "checks": [
+    {"name": "Operator acceptance tests", "argv": ["{python}", "-m", "unittest", "-v", "test_acceptance"], "timeout": 30},
+    {"name": "Python compilation", "argv": ["{python}", "-m", "py_compile", "game.py", "play.py"], "timeout": 30}
+  ]
+}

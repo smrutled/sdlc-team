@@ -1,0 +1,12 @@
+{
+  "name": "sdlc-team-tools",
+  "owner": {"name": "SDLC Team maintainers"},
+  "plugins": [
+    {
+      "name": "sdlc-team",
+      "description": "Start from a ticket in chat and prepare a tested change for human review",
+      "version": "0.2.0",
+      "source": "./"
+    }
+  ]
+}

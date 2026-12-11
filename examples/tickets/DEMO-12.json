@@ -1,0 +1,10 @@
+{
+  "key": "DEMO-12",
+  "summary": "Add integer clamp and ASCII slug generation",
+  "description": "Implement both independent utilities. Keep the existing public helpers. Add tests for clamp in test_numbers.py and slugify in test_text.py. The profile includes rules for both utilities.",
+  "acceptance": [
+    "clamp(value, low, high) returns low for smaller integers, high for larger integers, and value for integers in range.",
+    "slugify(text) lowercases ASCII words and uses a single hyphen between them, without leading or trailing hyphens.",
+    "The Python unittest suite exercises both functions including boundary cases."
+  ]
+}
