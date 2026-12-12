@@ -17,7 +17,7 @@ from .common import Blocked, write_json
 
 COPILOT_MODEL_ID = re.compile(r"[a-zA-Z0-9._-]{1,180}")
 COPILOT_REASONING_LEVELS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
-THINK_BLOCK = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+LEADING_THINK_BLOCK = re.compile(r"\A(?:\s*<think>.*?</think>)+", re.IGNORECASE | re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -33,7 +33,7 @@ class TruncatedReply(Blocked):
 
 
 def json_reply(raw):
-    text = THINK_BLOCK.sub("", raw).strip()
+    text = LEADING_THINK_BLOCK.sub("", raw).strip()
     fenced = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", text, re.IGNORECASE | re.DOTALL)
     candidate = fenced[1].strip() if fenced else text
     try:
@@ -55,10 +55,15 @@ def json_reply(raw):
 
 
 def local_base_url(url):
-    endpoint = urlsplit(url)
+    message = "Enter an HTTP(S) model URL without credentials, a query, or a fragment"
+    try:
+        endpoint = urlsplit(url)
+        port = endpoint.port
+    except ValueError as error:
+        raise Blocked(message) from error
     if (endpoint.scheme not in {"http", "https"} or not endpoint.hostname or endpoint.username is not None
-            or endpoint.query or endpoint.fragment):
-        raise Blocked("Enter an HTTP(S) model URL without credentials, a query, or a fragment")
+            or endpoint.query or endpoint.fragment or port == 0):
+        raise Blocked(message)
     return url.rstrip("/")
 
 

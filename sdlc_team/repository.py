@@ -1,4 +1,6 @@
+import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -11,6 +13,7 @@ DEFAULT_MAX_CONTEXT = 300_000
 DEFAULT_MAX_INVENTORY = 60_000
 MAX_FILE = DEFAULT_MAX_FILE
 NOISY_DIRS = {"bin", "obj", "packages", "node_modules", ".vs", "testresults", "x64", "debug", "release"}
+LFS_POINTER = b"version https://git-lfs.github.com/spec/v1"
 
 
 def git(cwd, *args, allowed=(0,), timeout=180, checkout_settings=False):
@@ -45,12 +48,37 @@ def repo_git_author(repo):
 
 def uses_git_lfs(repo):
     attributes = Path(repo) / ".gitattributes"
-    if not attributes.is_file() or not shutil.which("git-lfs"):
+    if not attributes.is_file():
         return False
     try:
         return "filter=lfs" in attributes.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return False
+
+
+def restore_lfs_objects(source, destination, commit):
+    try:
+        entries = json.loads(git(destination, "lfs", "ls-files", "--json", commit))["files"]
+        objects = {entry["oid"]: entry["name"] for entry in entries}
+    except (ValueError, KeyError, TypeError) as error:
+        raise Blocked("Git LFS returned an invalid object list") from error
+    if not objects:
+        return
+    lfs_config = git(source, "lfs", "env", checkout_settings=True).decode("utf-8", "replace")
+    media = next((line.removeprefix("LocalMediaDir=") for line in lfs_config.splitlines()
+                  if line.startswith("LocalMediaDir=")), "")
+    if not media or not Path(media).is_absolute():
+        raise Blocked("Could not locate the source checkout's Git LFS cache")
+    for oid, name in objects.items():
+        if not isinstance(oid, str) or not re.fullmatch(r"[0-9a-f]{64}", oid):
+            raise Blocked("Git LFS returned an invalid SHA-256 object ID")
+        relative = Path(oid[:2]) / oid[2:4] / oid
+        cached = Path(media) / relative
+        if not cached.is_file():
+            raise Blocked(f"Git LFS object for {name!r} is missing from the source cache. Hydrate the source checkout first.")
+        target = destination / ".git" / "lfs" / "objects" / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(cached, target)
 
 
 def checkout_changed(repo):
@@ -65,12 +93,19 @@ def checkout_changed(repo):
 
 def clone(source, destination, commit, branch=None, *, preserve_lfs=None):
     use_lfs = uses_git_lfs(source) if preserve_lfs is None else bool(preserve_lfs)
+    if use_lfs and not shutil.which("git-lfs"):
+        raise Blocked("Git LFS is required to hydrate the candidate checkout")
     git(destination.parent, "clone", "--no-local", "--no-checkout", "--origin", "source",
-        "--", str(source), str(destination), checkout_settings=use_lfs)
+        "--", str(source), str(destination))
     git(destination, "config", "--remove-section", "remote.source")
     git(destination, "config", "core.autocrlf", "false")
     git(destination, "config", "core.hooksPath", os.devnull)
-    git(destination, "checkout", "--detach", commit, checkout_settings=use_lfs)
+    if use_lfs:
+        git(destination, "lfs", "install", "--local", "--skip-repo")
+        git(destination, "config", "lfs.storage", str(destination / ".git" / "lfs"))
+        git(destination, "config", "lfs.url", destination.resolve().as_uri())
+        restore_lfs_objects(source, destination, commit)
+    git(destination, "checkout", "--detach", commit)
     if branch:
         git(destination, "switch", "-c", branch)
 
@@ -111,6 +146,8 @@ class Snapshot:
         if size > self.max_file:
             raise Blocked(f"{path!r} exceeds the {self.max_file}-byte per-file context limit")
         data = git(self.repo, "cat-file", "blob", oid)
+        if data.startswith(LFS_POINTER + b"\n") or data.startswith(LFS_POINTER + b"\r\n"):
+            raise Blocked(f"{path!r} is a Git LFS asset and cannot be used as editable text")
         try:
             if b"\0" in data:
                 raise UnicodeError("binary file")

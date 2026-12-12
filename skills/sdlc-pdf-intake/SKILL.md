@@ -28,7 +28,7 @@ Use this skill when the operator provides one or more `.pdf` files (specificatio
      ```sh
      python skills/sdlc-pdf-intake/scripts/extract_pdf.py "<path-to-file.pdf>" --output ".sdlc-runs/intake/<name>.md" --pages "1-5" --max-chars 58000
      ```
-   - Keep each extracted file under 64 KB (the runner's per-document limit). If a large spec exceeds 60,000 characters, either narrow the page range with the operator or split logically by section into multiple `.md` files (staying within 12 files / 120,000 characters combined).
+   - The extractor caps output at the runner's 64,000-byte limit. If it reports truncation, narrow the page range with the operator or split by section into multiple `.md` files. The runner accepts up to 12 files and 120,000 characters combined.
 
 4. **Produce the right SDLC Team artifact**
    - **If the PDF is a supporting specification / reference document:** review the extracted Markdown for broken tables, equations, or missing figures, clean up obvious extraction artifacts without inventing requirements, and prepare to pass it to `sdlc-run` with `--document <extracted.md>`.

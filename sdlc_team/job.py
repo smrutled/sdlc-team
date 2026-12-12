@@ -39,18 +39,18 @@ LIMIT_BOUNDS = {
 
 
 def validate_vs_dev_env(value):
-    if value is False or value is None:
+    if value is None:
         return False
-    if value not in VS_ARCH_ALIASES:
-        raise Blocked(f"vs_dev_env must be false, true, x64, x86, or arm64 (got {value!r})")
-    return value
+    if type(value) is bool or (isinstance(value, str) and value in VS_ARCH_ALIASES):
+        return value
+    raise Blocked(f"vs_dev_env must be false, true, x64, x86, or arm64 (got {value!r})")
 
 
-def validate_limits(raw):
+def validate_limits(raw, defaults=DEFAULT_LIMITS):
+    resolved = dict(defaults)
     if raw is None:
-        return dict(DEFAULT_LIMITS)
+        return resolved
     fields(raw, (), tuple(LIMIT_BOUNDS))
-    resolved = dict(DEFAULT_LIMITS)
     for key, value in raw.items():
         low, high = LIMIT_BOUNDS[key]
         if type(value) is not int or not low <= value <= high:
@@ -64,14 +64,20 @@ def _pattern_within_approved(pattern, approved):
         return True
     if not is_glob_pattern(pattern):
         return match_path(pattern, approved)
-    if any(pattern.casefold() == item.casefold() for item in approved if not item.startswith("!")):
+    allowlist = [item.casefold() for item in approved if not item.startswith("!")]
+    pattern = pattern.casefold()
+    if not allowlist or "**" in allowlist or pattern in allowlist:
         return True
-    # Allow narrower directory/glob patterns under an approved directory prefix or ** root.
-    probe = pattern.rstrip("/")
-    if probe.endswith("/**"):
-        probe = probe[:-3]
-    probe = probe.replace("*", "x").replace("?", "x")
-    return match_path(probe + "/placeholder", approved)
+    # A fixed directory prefix guarantees containment for every possible match.
+    for item in allowlist:
+        if item.endswith(("/", "/**")):
+            prefix = item.removesuffix("/**").rstrip("/")
+            if not is_glob_pattern(prefix) and pattern.startswith(prefix + "/"):
+                suffix = pattern[len(prefix) + 1:]
+                if item.endswith("/") and all(part == "**" for part in suffix.split("/")):
+                    continue
+                return True
+    return False
 
 
 def read_issue_json(path):
@@ -135,12 +141,9 @@ def load_job(config_path, ticket_path, *, ticket_markdown=None, project_profile=
             requested = path_patterns(job.get("write_paths", []))
             if any(not _pattern_within_approved(pattern, approved) for pattern in requested):
                 raise Blocked("Job write paths must be within the approved project profile")
-            denies = [item for item in approved if item.startswith("!")]
-            if requested:
-                combined = list(dict.fromkeys([*requested, *denies]))
-                job["write_paths"] = combined
-            else:
-                job["write_paths"] = approved
+            has_requested_allowlist = any(not item.startswith("!") for item in requested)
+            inherited = [item for item in approved if not has_requested_allowlist or item.startswith("!")]
+            job["write_paths"] = list({item.casefold(): item for item in [*inherited, *requested]}.values())
         if "focus" in profile:
             both = path_patterns(profile["focus"]) + path_patterns(job.get("focus", []))
             job["focus"] = list(dict.fromkeys(both))
@@ -153,8 +156,7 @@ def load_job(config_path, ticket_path, *, ticket_markdown=None, project_profile=
         if "git_lfs" in profile and "git_lfs" not in job:
             job["git_lfs"] = profile["git_lfs"]
         if "limits" in profile:
-            merged_limits = {**profile["limits"], **job.get("limits", {})}
-            job["limits"] = merged_limits
+            job["limits"] = validate_limits(job.get("limits"), defaults=validate_limits(profile["limits"]))
 
     issue = None
     if ticket_path:

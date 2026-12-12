@@ -189,9 +189,15 @@ class Workflow:
     def draft(self, task, files, documents, resume):
         name = f"work-{task['id']}"
         payload = {"ticket": task, "files": files, "documents": documents}
-        inputs = fingerprint([role_prompt(task["role"], editor=True), payload, self.board["provider"],
-                              self.role_models.get(task["role"], self.board["model"]),
-                              self.role_reasoning_effort.get(task["role"])])
+        role = task["role"]
+        provider = self.board["provider"]
+        model = self.role_models.get(role, self.board["model"])
+        effort = self.role_reasoning_effort.get(role, getattr(self.provider, "reasoning", None))
+        fingerprint_inputs = [role_prompt(role, editor=True), payload, provider, model]
+        # Preserve older receipts when no effort applies. Copilot Auto ignores effort overrides.
+        if effort and (provider != "copilot" or model != "auto"):
+            fingerprint_inputs.append(effort)
+        inputs = fingerprint(fingerprint_inputs)
         receipt_name = f"{name}.receipt.json"
         response_name = f"{name}.json"
         max_file = self.limits["max_file_bytes"]

@@ -322,6 +322,21 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(retry.board["tickets"]["first"]["reused_draft"])
         self.assertTrue(retry.board["tickets"]["second"]["reused_draft"])
 
+    def test_resume_matches_the_provider_default_reasoning_effort(self):
+        task = ticket("first", "numbers_tool.py")
+        files = {"numbers_tool.py": Snapshot(self.repo).read("numbers_tool.py")}
+        initial = self.workflow("initial-effort")
+        initial.provider.reasoning = "low"
+        initial.draft(task, files, {}, None)
+
+        unchanged = self.workflow("same-effort")
+        unchanged.provider.reasoning = "low"
+        self.assertTrue(unchanged.draft(task, files, {}, initial.run_dir)[1])
+
+        different = self.workflow("different-effort")
+        different.provider.reasoning = "high"
+        self.assertFalse(different.draft(task, files, {}, initial.run_dir)[1])
+
     def test_roles_choose_models_and_resume_rechecks_changed_assignments(self):
         class RoutedModel(ScriptedModel):
             def complete(self, role, payload, *, model=None):

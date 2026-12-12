@@ -20,6 +20,7 @@ from pathlib import Path
 
 
 DEFAULT_MAX_CHARS = 58_000
+MAX_DOCUMENT_BYTES = 64_000  # Supporting-document byte limit in the runner.
 
 
 def _markitdown_convert(pdf_path: Path) -> str:
@@ -257,9 +258,9 @@ def _extract_with_stdlib(pdf_path: Path) -> list[str]:
         raise ValueError(f"{pdf_path} does not appear to be a valid PDF file")
 
     # Parse indirect objects: "<num> <gen> obj ... endobj"
-    objects: dict[int, bytes] = {}
-    for match in re.finditer(rb"(\d+)\s+\d+\s+obj\b(.*?)\bendobj\b", data, re.DOTALL):
-        objects[int(match.group(1))] = match.group(2)
+    objects: dict[tuple[int, int], bytes] = {}
+    for match in re.finditer(rb"(\d+)\s+(\d+)\s+obj\b(.*?)\bendobj\b", data, re.DOTALL):
+        objects[int(match[1]), int(match[2])] = match[3]
 
     def decode_stream(obj_body: bytes) -> bytes:
         sm = re.search(rb"stream\r?\n(.*?)\r?\n?endstream", obj_body, re.DOTALL)
@@ -274,32 +275,44 @@ def _extract_with_stdlib(pdf_path: Path) -> list[str]:
                 return b""
         return raw_stream
 
-    # Collect Page objects in object order (fallback to all text streams if page tree is compressed).
+    # Page order comes from the catalog, and unsupported trees need a real PDF parser.
+    catalogs = [body for body in objects.values() if re.search(rb"/Type\s*/Catalog\b", body)]
+    ref = rb"(\d+)\s+(\d+)\s+R\b"
+    root = re.search(rb"/Pages\s+" + ref, catalogs[0]) if len(catalogs) == 1 else None
+    if root is None:
+        raise ValueError("The stdlib extractor could not resolve the PDF page tree")
+    pending = [(int(root[1]), int(root[2]))]
+    visited = set()
     pages: list[str] = []
-    for obj_num in sorted(objects):
-        body = objects[obj_num]
-        if not re.search(rb"/Type\s*/Page\b(?!s)", body):
+    while pending:
+        object_id = pending.pop()
+        body = objects.get(object_id)
+        if body is None or object_id in visited:
+            raise ValueError("The PDF page tree has a missing or repeated object")
+        visited.add(object_id)
+        if re.search(rb"/Type\s*/Pages\b", body):
+            children = re.search(rb"/Kids\s*\[([^\]]*)\]", body)
+            if children is None:
+                raise ValueError("The stdlib extractor needs an inline PDF page tree")
+            pending.extend(reversed([(int(num), int(gen)) for num, gen in re.findall(ref, children[1])]))
             continue
-        content_refs: list[int] = []
+        if not re.search(rb"/Type\s*/Page\b", body):
+            raise ValueError("The PDF page tree contains an unrecognized object")
         array_match = re.search(rb"/Contents\s*\[(.*?)\]", body, re.DOTALL)
-        single_match = re.search(rb"/Contents\s+(\d+)\s+\d+\s+R", body)
+        single_match = re.search(rb"/Contents\s+" + ref, body)
         if array_match:
-            content_refs = [int(m) for m in re.findall(rb"(\d+)\s+\d+\s+R", array_match.group(1))]
+            content_refs = [(int(num), int(gen)) for num, gen in re.findall(ref, array_match[1])]
         elif single_match:
-            content_refs = [int(single_match.group(1))]
+            content_refs = [(int(single_match[1]), int(single_match[2]))]
+        else:
+            content_refs = []
         chunks = []
-        for ref in content_refs:
-            if ref in objects:
-                extracted = _extract_text_from_stream(decode_stream(objects[ref]))
+        for content_id in content_refs:
+            if content_id in objects:
+                extracted = _extract_text_from_stream(decode_stream(objects[content_id]))
                 if extracted:
                     chunks.append(extracted)
         pages.append("\n\n".join(chunks).strip())
-
-    if not pages:
-        for obj_num in sorted(objects):
-            extracted = _extract_text_from_stream(decode_stream(objects[obj_num]))
-            if extracted:
-                pages.append(extracted)
     return pages
 
 
@@ -329,6 +342,14 @@ def extract_pages(pdf_path: Path) -> tuple[str, list[str]]:
     )
 
 
+def limit_markdown(output: str, max_chars: int) -> tuple[str, bool]:
+    if len(output) <= max_chars and len(output.encode("utf-8")) <= MAX_DOCUMENT_BYTES:
+        return output, False
+    notice = "\n\n_[Truncated to stay within the SDLC Team document budget.]_\n"
+    prefix = output[:max_chars - len(notice)].encode("utf-8")[:MAX_DOCUMENT_BYTES - len(notice.encode("utf-8"))]
+    return prefix.decode("utf-8", "ignore").rstrip() + notice, True
+
+
 def format_markdown(pdf_path: Path, backend: str, selected: list[tuple[int, str]], max_chars: int) -> tuple[str, bool]:
     header = [
         f"# Extracted PDF: {pdf_path.name}",
@@ -339,20 +360,13 @@ def format_markdown(pdf_path: Path, backend: str, selected: list[tuple[int, str]
         "",
     ]
     output = "\n".join(header)
-    truncated = False
     for page_num, text in selected:
         body = text.strip() or "_(No extractable text on this page — check for scanned images, charts, or embedded fonts.)_"
-        section = f"## Page {page_num}\n\n{body}\n\n"
-        if len(output) + len(section) > max_chars:
-            remaining = max_chars - len(output) - 80
-            if remaining > 0:
-                output += section[:remaining].rstrip() + "\n\n_[Truncated to stay within the SDLC Team document budget.]_\n"
-            else:
-                output += "\n_[Truncated to stay within the SDLC Team document budget.]_\n"
-            truncated = True
-            break
-        output += section
-    return output.rstrip() + "\n", truncated
+        output += f"## Page {page_num}\n\n{body}\n\n"
+        limited, truncated = limit_markdown(output, max_chars)
+        if truncated:
+            return limited, True
+    return limit_markdown(output.rstrip() + "\n", max_chars)
 
 
 def format_whole_markdown(pdf_path: Path, backend: str, pages_label: str, body: str, max_chars: int) -> tuple[str, bool]:
@@ -365,11 +379,7 @@ def format_whole_markdown(pdf_path: Path, backend: str, pages_label: str, body: 
         "",
     ]
     output = "\n".join(header) + body.strip() + "\n"
-    if len(output) > max_chars:
-        notice = "\n\n_[Truncated to stay within the SDLC Team document budget.]_\n"
-        output = output[: max_chars - len(notice)].rstrip() + notice
-        return output, True
-    return output, False
+    return limit_markdown(output, max_chars)
 
 
 def main() -> int:
@@ -385,6 +395,9 @@ def main() -> int:
     pdf_path = args.pdf.resolve()
     if not pdf_path.is_file():
         print(f"PDF file not found: {pdf_path}", file=sys.stderr)
+        return 2
+    if args.output and args.output.exists() and args.output.samefile(pdf_path):
+        print("Choose an output file separate from the source PDF.", file=sys.stderr)
         return 2
     if args.max_chars < 500 or args.max_chars > 120_000:
         print("--max-chars must be between 500 and 120000", file=sys.stderr)
@@ -436,7 +449,7 @@ def main() -> int:
 
     if has_markitdown:
         try:
-            if not pages or len(chosen_nums) == len(pages):
+            if chosen_nums == list(range(1, len(pages) + 1)):
                 converted = _markitdown_convert(pdf_path)
                 if converted:
                     used_backend = "markitdown"

@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from argparse import Namespace
@@ -12,10 +13,10 @@ from unittest.mock import patch
 from examples.create_demo import create_demo
 from sdlc_team.checks import log_excerpt, verify
 from sdlc_team.common import Blocked, expand_focus_patterns, match_path, write_json
-from sdlc_team.job import load_job
+from sdlc_team.job import load_job, validate_vs_dev_env
 from sdlc_team.protocol import edits, plan_tasks
-from sdlc_team.providers import CopilotModel, LocalModel, json_reply
-from sdlc_team.repository import Snapshot, commit_changes, git, head
+from sdlc_team.providers import CopilotModel, LocalModel, json_reply, local_base_url
+from sdlc_team.repository import Snapshot, clone, commit_changes, git, head
 from sdlc_team.settings import apply_settings
 from sdlc_team.setup_wizard import setup_wizard
 from sdlc_team.workflow import Workflow
@@ -38,6 +39,79 @@ class EnterpriseFeatureTests(unittest.TestCase):
         tracked = ["src/A.cs", "src/sub/B.cs", "src/sub/C.txt", "tests/Golden/D.cs"]
         expanded = expand_focus_patterns(["src/**/*.cs", "!src/sub/C.txt"], tracked)
         self.assertEqual(expanded, ["src/A.cs", "src/sub/B.cs"])
+
+    def test_job_patterns_can_only_narrow_an_approved_write_scope(self):
+        profile = self.root / "profile.json"
+        job_path = self.root / "job.json"
+        write_json(profile, {"write_paths": ["src/x/", "!src/x/protected.cs"],
+                             "checks": [{"name": "check", "argv": ["{python}", "-V"]}]})
+        job = {"goal": "Update a component", "acceptance": ["Checks pass"]}
+        for pattern in ("src/*/**", "src/x/**"):
+            with self.subTest(pattern=pattern):
+                write_json(job_path, {**job, "write_paths": [pattern]})
+                with self.assertRaisesRegex(Blocked, "within the approved project profile"):
+                    load_job(job_path, None, project_profile=profile)
+        write_json(job_path, {**job, "write_paths": ["!src/x/temp.cs", "!SRC/x/protected.cs"]})
+        policy = load_job(job_path, None, project_profile=profile)["write_paths"]
+        self.assertTrue(match_path("src/x/App.cs", policy))
+        for forbidden in ("src/other/App.cs", "src/x/protected.cs", "src/x/temp.cs"):
+            self.assertFalse(match_path(forbidden, policy))
+        write_json(job_path, {**job, "write_paths": ["src/x/internal/**/*.cs"]})
+        policy = load_job(job_path, None, project_profile=profile)["write_paths"]
+        self.assertTrue(match_path("src/x/internal/App.cs", policy))
+        self.assertFalse(match_path("src/x/App.cs", policy))
+
+    def test_invalid_visual_studio_options_and_limits_report_validation_errors(self):
+        for value in ([], {}, 1):
+            with self.subTest(value=value), self.assertRaisesRegex(Blocked, "vs_dev_env must be"):
+                validate_vs_dev_env(value)
+        profile = self.root / "profile.json"
+        job = self.root / "job.json"
+        write_json(profile, {"limits": {"max_log_bytes": 6100},
+                             "checks": [{"name": "check", "argv": ["{python}", "-V"]}]})
+        write_json(job, {"goal": "Fix build", "acceptance": ["Build runs"], "limits": [10000]})
+        with self.assertRaisesRegex(Blocked, "Expected object"):
+            load_job(job, None, project_profile=profile)
+        write_json(job, {"goal": "Fix build", "acceptance": ["Build runs"], "limits": {"max_file_bytes": 12000}})
+        limits = load_job(job, None, project_profile=profile)["limits"]
+        self.assertEqual(limits["max_log_bytes"], 6100)
+        self.assertEqual(limits["max_file_bytes"], 12000)
+
+    def test_model_text_and_endpoint_validation_preserve_expected_inputs(self):
+        reply = '<think>model trace</think>\n{"text":"<think>preserve the markup</think>"}'
+        self.assertEqual(json_reply(reply), {"text": "<think>preserve the markup</think>"})
+        self.assertEqual(local_base_url("http://[::1]:8888/v1/"), "http://[::1]:8888/v1")
+        for url in ("http://[::1", "http://localhost:invalid/v1"):
+            with self.subTest(url=url), self.assertRaisesRegex(Blocked, "HTTP\\(S\\) model URL"):
+                local_base_url(url)
+
+    @unittest.skipUnless(shutil.which("git-lfs"), "Git LFS is optional")
+    def test_lfs_assets_are_hydrated_through_both_isolated_clones(self):
+        repo = self.root / "source"
+        repo.mkdir()
+        git(repo, "init", "-b", "main", "--quiet")
+        git(repo, "lfs", "install", "--local", "--skip-smudge", "--skip-repo")
+        git(repo, "config", "lfs.storage", str(self.root / "custom storage"))
+        git(repo, "lfs", "track", "*.bin")
+        asset = b"Test binary asset\0\x93"
+        (repo / "asset.bin").write_bytes(asset)
+        git(repo, "add", ".gitattributes", "asset.bin")
+        git(repo, "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-m", "Add asset")
+        commit = head(repo)
+        candidate = self.root / "candidate"
+        proof = self.root / "proof"
+        clone(repo, candidate, commit, branch="candidate")
+        clone(candidate, proof, commit)
+        for checkout in (candidate, proof):
+            self.assertEqual((checkout / "asset.bin").read_bytes(), asset)
+            self.assertEqual(git(checkout, "status", "--porcelain"), b"")
+        with self.assertRaisesRegex(Blocked, "Git LFS asset"):
+            Snapshot(candidate).read("asset.bin")
+        oid = json.loads(git(repo, "lfs", "ls-files", "--json", "HEAD"))["files"][0]["oid"]
+        cached = self.root / "custom storage" / "objects" / oid[:2] / oid[2:4] / oid
+        cached.unlink()
+        with self.assertRaisesRegex(Blocked, "asset.bin.*missing from the source cache"):
+            clone(repo, self.root / "missing", commit)
 
     def test_bom_and_crlf_preserved_across_read_and_commit(self):
         repo = self.root / "vs-repo"

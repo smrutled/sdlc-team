@@ -20,7 +20,7 @@ def load_extract_module():
     return module
 
 
-def build_minimal_pdf(pages: list[str], *, compressed: bool = True) -> bytes:
+def build_minimal_pdf(pages: list[str], *, compressed: bool = True, page_order: list[int] | None = None) -> bytes:
     """Build a valid multi-page PDF with Helvetica text streams for testing."""
     objects: list[bytes] = []
 
@@ -63,7 +63,8 @@ def build_minimal_pdf(pages: list[str], *, compressed: bool = True) -> bytes:
         )
         page_ids.append(page_id)
 
-    kids = " ".join(f"{pid} 0 R" for pid in page_ids)
+    ordered_ids = [page_ids[index] for index in page_order] if page_order is not None else page_ids
+    kids = " ".join(f"{pid} 0 R" for pid in ordered_ids)
     objects[pages_id - 1] = f"<< /Type /Pages /Kids [{kids}] /Count {len(page_ids)} >>".encode("ascii")
     objects[catalog_id - 1] = f"<< /Type /Catalog /Pages {pages_id} 0 R >>".encode("ascii")
 
@@ -118,11 +119,12 @@ class PdfIntakeTests(unittest.TestCase):
         self.assertFalse(meta["truncated"])
 
         content = out_md.read_text(encoding="utf-8")
-        self.assertIn("## Page 1", content)
         self.assertIn("System Specification", content)
-        self.assertIn("## Page 2", content)
         self.assertIn("Must validate inputs (non-null).", content)
-        self.assertNotIn("## Page 3", content)
+        self.assertNotIn("Appendix notes", content)
+        if meta["backend"] != "markitdown":
+            self.assertIn("## Page 1", content)
+            self.assertIn("## Page 2", content)
 
     def test_truncates_when_exceeding_max_chars(self):
         pdf = self.root / "long.pdf"
@@ -150,6 +152,49 @@ class PdfIntakeTests(unittest.TestCase):
         text = out_md.read_text(encoding="utf-8")
         self.assertIn("- Extractor: `markitdown`", text)
         self.assertIn("| Col | Val |", text)
+
+    def test_stdlib_page_numbers_follow_the_page_tree(self):
+        module = load_extract_module()
+        pdf = self.root / "reordered.pdf"
+        pdf.write_bytes(build_minimal_pdf(["Second physical page", "First physical page"], page_order=[1, 0]))
+        self.assertEqual(module._extract_with_stdlib(pdf), ["First physical page", "Second physical page"])
+
+    def test_markitdown_slices_when_all_pages_are_requested_in_a_different_order(self):
+        module = load_extract_module()
+        pdf = self.root / "spec.pdf"
+        pdf.write_bytes(build_minimal_pdf(["First", "Second"]))
+        output = self.root / "reordered.md"
+        with (patch.object(module, "_markitdown_available", return_value=True),
+              patch.object(module, "_slice_pdf_pages", return_value=True) as slice_pages,
+              patch.object(module, "_markitdown_convert", return_value="Second\n\nFirst") as converter,
+              patch.object(sys, "argv", ["extract_pdf.py", str(pdf), "--pages", "2,1", "--output", str(output)])):
+            self.assertEqual(module.main(), 0)
+        source, selected, sliced_pdf = slice_pages.call_args.args
+        self.assertEqual(source, pdf.resolve())
+        self.assertEqual(selected, [2, 1])
+        converter.assert_called_once_with(sliced_pdf)
+
+    def test_output_fits_the_runner_utf8_byte_budget(self):
+        module = load_extract_module()
+        pdf = self.root / "spec.pdf"
+        text = "漢字🚀" * 12_000
+        results = [module.format_markdown(pdf, "pypdf", [(1, text)], 58_000),
+                   module.format_whole_markdown(pdf, "markitdown", "1", text, 58_000)]
+        for markdown, truncated in results:
+            self.assertTrue(truncated)
+            self.assertIn("Truncated to stay within", markdown)
+            self.assertNotIn("\ufffd", markdown)
+            self.assertLessEqual(len(markdown.encode("utf-8")), 64_000)
+
+    def test_output_cannot_overwrite_the_source_pdf(self):
+        pdf = self.root / "spec.pdf"
+        original = build_minimal_pdf(["Preserve the original file"])
+        pdf.write_bytes(original)
+        result = subprocess.run([sys.executable, str(SCRIPT), str(pdf), "--output", str(pdf)],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("separate from the source", result.stderr)
+        self.assertEqual(pdf.read_bytes(), original)
 
 
 if __name__ == "__main__":
