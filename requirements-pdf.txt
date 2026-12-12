@@ -1,0 +1,2 @@
+markitdown[pdf]>=0.1
+pypdf>=5.0

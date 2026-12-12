@@ -5,9 +5,20 @@ from pathlib import Path
 
 from . import protocol
 from .checks import log_excerpt, verify
-from .common import Blocked, fields, paths, read_json, string, strings, write_json, write_text
+from .common import (
+    Blocked,
+    expand_focus_patterns,
+    fields,
+    paths,
+    read_json,
+    string,
+    strings,
+    write_json,
+    write_text,
+)
+from .job import validate_limits
 from .providers import Completion, TruncatedReply, json_reply
-from .repository import Snapshot, checkout_changed, clone, commit_changes, diff, git, head
+from .repository import Snapshot, checkout_changed, clone, commit_changes, diff, git, head, repo_git_author
 
 
 ROLE_DIR = Path(__file__).with_name("roles")
@@ -44,15 +55,19 @@ def export_agents(destination):
 
 
 class Workflow:
-    def __init__(self, repo, run_dir, job, workers, repairs, provider_name, model_name, *, role_models=None):
+    def __init__(self, repo, run_dir, job, workers, repairs, provider_name, model_name, *,
+                 role_models=None, role_reasoning_effort=None):
         self.repo = repo
         self.run_dir = run_dir
         self.integration = run_dir / "candidate"
         self.job = job
+        self.limits = validate_limits(job.get("limits"))
         self.workers = workers
         self.repairs = repairs
         self.provider = None
         self.role_models = role_models or {}
+        self.role_reasoning_effort = role_reasoning_effort or {}
+        self.author = ("SDLC Team", "sdlc-team@localhost")
         key = job.get("ticket_id")
         self.branch = f"sdlc/{key + '-' if key else ''}{run_dir.name}"
         self.board = {"status": "starting", "provider": provider_name, "model": model_name,
@@ -60,7 +75,17 @@ class Workflow:
                       "tickets": {}, "attempts": []}
         if self.role_models:
             self.board["role_models"] = self.role_models
+        if self.role_reasoning_effort:
+            self.board["role_reasoning_effort"] = self.role_reasoning_effort
         self.save()
+
+    def _snapshot(self, repo):
+        return Snapshot(
+            repo,
+            max_file=self.limits["max_file_bytes"],
+            max_context=self.limits["max_context_chars"],
+            max_inventory=self.limits["max_inventory_bytes"],
+        )
 
     def save(self):
         write_json(self.run_dir / "board.json", self.board)
@@ -74,11 +99,15 @@ class Workflow:
 
     def ask(self, role, name, payload, validate, editor=False):
         instructions = role_prompt(role, editor)
-        model_options = {"model": self.role_models[role]} if role in self.role_models else {}
+        call_options = {}
+        if role in self.role_models:
+            call_options["model"] = self.role_models[role]
+        if role in self.role_reasoning_effort:
+            call_options["reasoning_effort"] = self.role_reasoning_effort[role]
         for number in (1, 2):
             hint = "Return a corrected complete JSON response."
             try:
-                reply = self.provider.complete(instructions, json.dumps(payload, ensure_ascii=False), **model_options)
+                reply = self.provider.complete(instructions, json.dumps(payload, ensure_ascii=False), **call_options)
                 if isinstance(reply, Completion):
                     write_json(self.run_dir / f"model-{name}-{number}.json", {
                         "role": role, "requested_model": self.role_models.get(role, self.board["model"]),
@@ -118,22 +147,27 @@ class Workflow:
             if saved["base"] != self.board["base"] or saved["job"] != self.job:
                 raise Blocked("The saved plan is tied to a different base commit or normalized job")
             return protocol.plan_tasks({"tasks": saved["tasks"]}, snapshot, self.job["write_paths"], documents)
-        initial = self.job["focus"]
-        payload = {"job": self.job, "inventory": snapshot.inventory(initial), "files": snapshot.context(initial)}
-        for turn in (1, 2):
+        expanded_focus = expand_focus_patterns(self.job["focus"], sorted(snapshot.entries))
+        exact_focus = [path for path in self.job["focus"] if path in expanded_focus]
+        glob_focus = [path for path in expanded_focus if path not in exact_focus]
+        loaded = list(exact_focus)
+        initial_files = snapshot.context(exact_focus, optional_read=glob_focus)
+        loaded = list(initial_files.keys())
+        payload = {"job": self.job, "inventory": snapshot.inventory(self.job["focus"]), "files": initial_files}
+        for turn in (1, 2, 3):
             def validate(response):
                 if "questions" in response:
                     fields(response, ("questions",))
                     if not strings(response["questions"], 5, 500):
                         raise Blocked("A questions response needs at least one question")
                     return response
-                if "read" in response and turn == 1:
+                if "read" in response and turn in (1, 2):
                     fields(response, ("read",))
                     requested = paths(response["read"])
-                    if not 1 <= len(requested) <= 8:
-                        raise Blocked("Planner context requests need one to eight paths")
+                    if not 1 <= len(requested) <= 12:
+                        raise Blocked("Planner context requests need one to twelve paths")
                     tracked = [path for path in requested if path not in documents or path in snapshot.entries]
-                    snapshot.context(list(dict.fromkeys(initial + tracked)))
+                    snapshot.context(list(dict.fromkeys(loaded + tracked)))
                     return response
                 return {"tasks": protocol.plan_tasks(response, snapshot, self.job["write_paths"], documents)}
 
@@ -144,23 +178,29 @@ class Workflow:
             if "tasks" in result:
                 return result["tasks"]
             requested = [path for path in result["read"] if path not in documents or path in snapshot.entries]
-            payload["files"] = snapshot.context(list(dict.fromkeys(initial + requested)))
-            payload["instruction"] = "The requested context is included. Return tasks or clarification questions now."
+            loaded = list(dict.fromkeys(loaded + requested))
+            payload["files"] = snapshot.context(loaded)
+            if turn == 2:
+                payload["instruction"] = "The requested context is included. Return tasks or clarification questions now."
+            else:
+                payload["instruction"] = "The requested context is included. Return tasks, clarification questions, or one final read request."
         raise Blocked("CHIEF did not produce a plan")
 
     def draft(self, task, files, documents, resume):
         name = f"work-{task['id']}"
         payload = {"ticket": task, "files": files, "documents": documents}
         inputs = fingerprint([role_prompt(task["role"], editor=True), payload, self.board["provider"],
-                              self.role_models.get(task["role"], self.board["model"])])
+                              self.role_models.get(task["role"], self.board["model"]),
+                              self.role_reasoning_effort.get(task["role"])])
         receipt_name = f"{name}.receipt.json"
         response_name = f"{name}.json"
+        max_file = self.limits["max_file_bytes"]
         if resume and (resume / receipt_name).is_file():
             try:
                 receipt = read_json(resume / receipt_name)
                 response = read_json(resume / response_name)
                 if receipt == {"inputs": inputs, "response": fingerprint(response)}:
-                    changes = protocol.edits(response, files, task["write"])
+                    changes = protocol.edits(response, files, task["write"], max_file=max_file)
                     write_json(self.run_dir / response_name, response)
                     write_json(self.run_dir / receipt_name, receipt)
                     return changes, True
@@ -169,7 +209,7 @@ class Workflow:
                 pass
 
         def validate(response):
-            return response, protocol.edits(response, files, task["write"])
+            return response, protocol.edits(response, files, task["write"], max_file=max_file)
 
         response, changes = self.ask(task["role"], name, payload, validate, editor=True)
         write_json(self.run_dir / receipt_name, {"inputs": inputs, "response": fingerprint(response)})
@@ -193,7 +233,7 @@ class Workflow:
                     waiting = [dep for dep in task["depends_on"] if tickets[dep]["state"] != "review"]
                     self.fail_ticket(task["id"], "Waiting for " + ", ".join(waiting))
                 break
-            snapshot = Snapshot(self.integration)
+            snapshot = self._snapshot(self.integration)
             print("Dispatching " + ", ".join(f"{task['id']} ({task['role']})" for task in ready), flush=True)
             for task in ready:
                 tickets[task["id"]]["state"] = "working"
@@ -224,7 +264,8 @@ class Workflow:
                         self.fail_ticket(ticket, error)
                         continue
                     # Integrate in plan order. Stop if Git fails, since the checkout may have partial writes.
-                    commit = commit_changes(self.integration, changes, f"{ticket}: {task['title']}")
+                    commit = commit_changes(self.integration, changes, f"{ticket}: {task['title']}",
+                                            file_formats=snapshot.file_formats, author=self.author)
                     tickets[ticket].update(state="review", commit=commit, reused_draft=reused)
                     self.board["candidate"] = commit
                     self.save()
@@ -234,6 +275,36 @@ class Workflow:
         if blocked:
             raise Blocked("Tickets blocked: " + ", ".join(blocked) + ". See board.json for the cause of each failure.")
 
+    def _run_repair(self, attempt, repair_payload, snapshot, files, all_writes):
+        max_file = self.limits["max_file_bytes"]
+        current_payload = repair_payload
+        current_files = dict(files)
+        for turn in (1, 2):
+            def validate_repair(response):
+                if "blocked" in response:
+                    fields(response, ("blocked",))
+                    return {"blocked": string(response["blocked"], 1000)}
+                if "read" in response and turn == 1:
+                    fields(response, ("read",))
+                    requested = paths(response["read"])
+                    if not 1 <= len(requested) <= 8:
+                        raise Blocked("Repair context requests need one to eight paths")
+                    snapshot.context(list(dict.fromkeys([*current_files.keys(), *requested])), all_writes)
+                    return {"read": requested}
+                return {"changes": protocol.edits(response, current_files, all_writes, max_file=max_file)}
+
+            name = f"repair-{attempt}" if turn == 1 else f"repair-{attempt}-edits"
+            result = self.ask("repair", name, current_payload, validate_repair, editor=True)
+            if "read" not in result:
+                return result
+            current_files = snapshot.context(list(dict.fromkeys([*current_files.keys(), *result["read"]])), all_writes)
+            current_payload = {
+                **current_payload,
+                "files": current_files,
+                "instruction": "The requested read-only files are included. Propose edits or report a blocker now.",
+            }
+        raise Blocked("Repair did not produce edits or a blocker")
+
     def execute(self, plan_only=False, previous=None, *, resume=None):
         if resume:
             resume = Path(resume).resolve()
@@ -241,12 +312,13 @@ class Workflow:
             self.board["resumed_from"] = str(resume)
         base = git(self.repo, "rev-parse", "--verify", "HEAD", checkout_settings=True).decode().strip()
         self.board["base"] = base
+        self.author = repo_git_author(self.repo)
         if self.job.get("target_branch"):
             git(self.repo, "check-ref-format", f"refs/heads/{self.job['target_branch']}")
         if checkout_changed(self.repo):
             raise Blocked("The target repo has uncommitted changes. Use a clean checkout of the intended base")
-        clone(self.repo, self.integration, base, self.branch)
-        tasks = self.plan(Snapshot(self.integration), previous)
+        clone(self.repo, self.integration, base, self.branch, preserve_lfs=self.job.get("git_lfs"))
+        tasks = self.plan(self._snapshot(self.integration), previous)
         write_json(self.run_dir / "plan.json", {"base": base, "job": self.job, "tasks": tasks})
         self.write_plan_summary(tasks)
         self.board["tickets"] = {task["id"]: {"state": "todo", "role": task["role"], "title": task["title"]}
@@ -255,6 +327,7 @@ class Workflow:
             self.stage("planned")
             return
         self.implement(tasks, resume)
+        documents = self.job.get("documents", {})
         all_writes = list(dict.fromkeys(path for task in tasks for path in task["write"]))
         for attempt in range(1, self.repairs + 2):
             self.stage("verifying")
@@ -263,9 +336,11 @@ class Workflow:
             (self.run_dir / "candidate.diff").write_bytes(patch)
             if not patch:
                 raise Blocked("The integrated candidate has no changes")
-            if len(patch) > 100_000:
-                raise Blocked("Candidate diff exceeds the independent review limit of 100 KB. Split the job")
-            results = verify(self.integration, commit, self.run_dir, attempt, self.job["checks"])
+            if len(patch) > self.limits["max_diff_bytes"]:
+                raise Blocked(f"Candidate diff exceeds the independent review limit of "
+                              f"{self.limits['max_diff_bytes']:,} bytes. Split the job or raise limits.max_diff_bytes")
+            results = verify(self.integration, commit, self.run_dir, attempt, self.job["checks"],
+                             default_vs_dev_env=self.job.get("vs_dev_env"), preserve_lfs=self.job.get("git_lfs"))
             record = {"commit": commit, "proof": f"proof-{attempt}/results.json", "checks": results}
             self.board["attempts"].append(record)
             self.save()
@@ -278,22 +353,32 @@ class Workflow:
                 if attempt > self.repairs:
                     raise Blocked(f"Required checks failed ({', '.join(failed)}). See the verification logs.")
 
+            log_limit = self.limits["max_log_bytes"]
             evidence_checks = []
             for check in results:
                 if not failed:
-                    check = {**check, "output_tail": log_excerpt(self.run_dir / check["log"])}
+                    check = {**check, "output_tail": log_excerpt(self.run_dir / check["log"], limit=log_limit)}
                 elif check["status"] == "fail":
-                    check = {**check, "output_excerpt": log_excerpt(self.run_dir / check["log"], include_start=True)}
+                    check = {**check, "output_excerpt": log_excerpt(self.run_dir / check["log"],
+                                                                    include_start=True, limit=log_limit)}
                 evidence_checks.append(check)
             evidence = {**record, "checks": evidence_checks}
-            snapshot = Snapshot(self.integration)
-            files = snapshot.context([], all_writes)
+            snapshot = self._snapshot(self.integration)
+            expanded_focus = expand_focus_patterns(self.job.get("focus", []), sorted(snapshot.entries))
+            task_reads = [path for task in tasks for path in task["read"]
+                          if path in snapshot.entries and path not in all_writes and path not in documents]
+            read_context_paths = list(dict.fromkeys([*task_reads, *[p for p in expanded_focus if p not in all_writes]]))
+            candidate_files = snapshot.context([], all_writes)
+            repair_files = snapshot.context([], all_writes, optional_read=read_context_paths)
+            context_files = {path: content for path, content in repair_files.items() if path not in candidate_files}
             payload = {"job": self.job, "proof": evidence,
                        "diff": patch.decode("utf-8", "replace"), "plan": tasks}
-            repair_payload = {**payload, "write_paths": all_writes, "files": files}
+            repair_payload = {**payload, "write_paths": all_writes, "files": repair_files}
             if not failed:
                 print(f"Reviewing {commit[:8]}", flush=True)
-                review_payload = {**payload, "candidate_files": files}
+                review_payload = {**payload, "candidate_files": candidate_files}
+                if context_files:
+                    review_payload["context_files"] = context_files
                 verdict = self.ask("checker", f"review-{attempt}", review_payload,
                                    lambda response: protocol.review(response, review_payload))
                 record.update(review=f"review-{attempt}.json", verdict=verdict["verdict"])
@@ -309,17 +394,12 @@ class Workflow:
                 repair_payload["review"] = verdict
             self.stage("repairing")
 
-            def validate_repair(response):
-                if "blocked" in response:
-                    fields(response, ("blocked",))
-                    return {"blocked": string(response["blocked"], 1000)}
-                return {"changes": protocol.edits(response, files, all_writes)}
-
-            repair = self.ask("repair", f"repair-{attempt}", repair_payload, validate_repair, editor=True)
+            repair = self._run_repair(attempt, repair_payload, snapshot, repair_files, all_writes)
             if "blocked" in repair:
                 raise Blocked(f"Repair reported a blocker. {repair['blocked']}")
             self.board["candidate"] = commit_changes(self.integration, repair["changes"],
-                                                     f"Address verification findings ({attempt})")
+                                                     f"Address verification findings ({attempt})",
+                                                     file_formats=snapshot.file_formats, author=self.author)
             self.save()
 
     def write_plan_summary(self, tasks):
@@ -347,6 +427,9 @@ class Workflow:
         lines.extend(["## Model selections", "", f"Default request `{board['model']}`.", ""])
         if self.role_models:
             lines.extend(f"- `{role}` requests `{model}`." for role, model in self.role_models.items())
+            lines.append("")
+        if self.role_reasoning_effort:
+            lines.extend(f"- `{role}` reasoning effort `{level}`." for role, level in self.role_reasoning_effort.items())
             lines.append("")
         reports = []
         for evidence in sorted(self.run_dir.glob("model-*.json")):

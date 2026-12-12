@@ -27,12 +27,15 @@ def parse_args():
     run.add_argument("--document", type=Path, action="append", default=[], help="Supporting Markdown or text file")
     run.add_argument("--runs", type=Path, default=Path(".sdlc-runs"), help="Directory outside the target checkout")
     run.add_argument("--provider", choices=("local", "copilot"))
-    run.add_argument("--endpoint", help="Local OpenAI-compatible API base URL (include /v1)")
+    run.add_argument("--endpoint", action="append", default=None,
+                     help="Local OpenAI-compatible API base URL (include /v1; repeatable or comma-separated for load balancing)")
     run.add_argument("--model", help="Local server model ID or a Copilot subscription model ID (default: auto)")
     run.add_argument("--role-model", action="append", default=[], metavar="ROLE=MODEL",
                      help="Override the model for a role (repeatable)")
-    run.add_argument("--reasoning-effort", help="Optional local provider reasoning_effort value")
-    run.add_argument("--max-output-tokens", type=int, help="Local provider output budget (default: 8000)")
+    run.add_argument("--reasoning-effort", help="Optional reasoning effort level (Copilot CLI or local provider)")
+    run.add_argument("--role-reasoning-effort", action="append", default=[], metavar="ROLE=LEVEL",
+                     help="Override reasoning effort for a role (repeatable)")
+    run.add_argument("--max-output-tokens", type=int, help="Local provider output budget (default: 12000)")
     run.add_argument("--model-timeout", type=int, default=180)
     run.add_argument("--copilot-exe", help="Copilot executable or absolute path to it (default: copilot)")
     run.add_argument("--copilot-home", help="Dedicated Copilot settings directory for scheduled runs")
@@ -89,10 +92,10 @@ def main():
         apply_settings(args)
         if not 1 <= args.workers <= 8 or not 0 <= args.repairs <= 3 or not 1 <= args.model_timeout <= 3600:
             raise Blocked("Use 1–8 workers, 0–3 repairs, and a model timeout of 1–3600 seconds")
-        if args.provider == "copilot" and (args.endpoint or args.reasoning_effort or args.max_output_tokens is not None):
-            raise Blocked("Endpoint, reasoning effort, and output-token budget are local-provider options")
-        if args.max_output_tokens is not None and not 256 <= args.max_output_tokens <= 32768:
-            raise Blocked("The local output-token budget must be between 256 and 32768")
+        if args.provider == "copilot" and (args.endpoints or args.max_output_tokens is not None):
+            raise Blocked("Endpoint and output-token budget are local-provider options")
+        if args.max_output_tokens is not None and not 256 <= args.max_output_tokens <= 65536:
+            raise Blocked("The local output-token budget must be between 256 and 65536")
         if not args.job and not args.ticket_md and not args.ticket_json:
             raise Blocked("Provide a job JSON file or a ticket")
         job = load_job(args.job, args.ticket_json, ticket_markdown=args.ticket_md, project_profile=args.project_profile,
@@ -107,7 +110,7 @@ def main():
         run_dir.mkdir(parents=True)
         print(f"Run directory: {run_dir}", flush=True)
         workflow = Workflow(repo, run_dir, job, args.workers, args.repairs, args.provider, args.model or "auto",
-                            role_models=args.role_models)
+                            role_models=args.role_models, role_reasoning_effort=args.role_reasoning_efforts)
         workflow.provider = LocalModel(args) if args.provider == "local" else CopilotModel(args, run_dir)
         workflow.execute(args.plan_only, args.use_plan, resume=args.resume)
         return 0

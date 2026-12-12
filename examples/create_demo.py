@@ -15,12 +15,21 @@ FILES = {
 }
 
 
+def _copy_tree(source_root: Path, dest_root: Path):
+    for source in source_root.rglob("*"):
+        relative = source.relative_to(source_root)
+        target = dest_root / relative
+        if source.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+        elif source.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(source.read_bytes())
+
+
 def create_demo(path, scenario="utilities"):
     path.mkdir(parents=True)
-    if scenario == "game":
-        for source in (Path(__file__).with_name("game") / "starter").iterdir():
-            if source.is_file():
-                (path / source.name).write_bytes(source.read_bytes())
+    if scenario in {"game", "desktop"}:
+        _copy_tree(Path(__file__).with_name(scenario) / "starter", path)
     else:
         for name, content in FILES.items():
             (path / name).write_text(content, encoding="utf-8", newline="\n")
@@ -33,6 +42,6 @@ def create_demo(path, scenario="utilities"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path)
-    parser.add_argument("--scenario", choices=("utilities", "game"), default="utilities")
+    parser.add_argument("--scenario", choices=("utilities", "game", "desktop"), default="utilities")
     args = parser.parse_args()
     create_demo(args.path, args.scenario)

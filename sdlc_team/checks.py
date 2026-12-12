@@ -1,51 +1,122 @@
 import os
+import re
 import subprocess
-import sys
 from pathlib import Path
 from time import monotonic
 
-from .common import write_json
+from .common import Blocked, write_json
 from .repository import clone, git, head
+from .toolchain import expand_check_argv, vs_dev_environment
 
 
-def log_excerpt(log: Path, *, include_start=False):
+SECRET_ENV_KEYS = {"GH_TOKEN", "GITHUB_TOKEN", "TRACKER_TOKEN", "REPOSITORY_TOKEN", "SDLC_LOCAL_API_KEY"}
+DIAGNOSTIC_LINE = re.compile(
+    r"(?:\berror\s+(?:CS|C|LNK|MSB|NETSDK|NU|RC|MIDL)\d+\b"
+    r"|\bfatal error\b"
+    r"|\berror\s*:"
+    r"|\bFAILED\b"
+    r"|\bFailed!"
+    r"|\bAssertionError\b"
+    r"|\bAssert\."
+    r"|\bUnhandled exception\b"
+    r"|\bExpected:\s|\bActual:\s)",
+    re.IGNORECASE,
+)
+
+
+def _scrub_env(base_env):
+    env = {key: value for key, value in base_env.items()
+           if not key.startswith(("GIT_", "COPILOT_")) and key not in SECRET_ENV_KEYS}
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return env
+
+
+def _extract_diagnostics(text, budget):
+    lines = text.splitlines()
+    hit_indices = [i for i, line in enumerate(lines) if DIAGNOSTIC_LINE.search(line)]
+    if not hit_indices:
+        return ""
+    selected = []
+    seen = set()
+    used = 0
+    for idx in hit_indices:
+        for neighbor in range(max(0, idx - 1), min(len(lines), idx + 2)):
+            if neighbor in seen:
+                continue
+            line = lines[neighbor]
+            if used + len(line) + 1 > budget:
+                return "\n".join(selected)
+            seen.add(neighbor)
+            selected.append(line)
+            used += len(line) + 1
+    return "\n".join(selected)
+
+
+def log_excerpt(log: Path, *, include_start=False, limit=3000):
     with log.open("rb") as stream:
         size = stream.seek(0, 2)
-        limit = 3000
-        if include_start and size > limit:
-            marker = b"\n[log excerpt shortened]\n"
+        if size <= limit:
+            stream.seek(0)
+            return stream.read(limit).decode("utf-8", "replace")
+        if include_start:
+            marker = "\n[log excerpt shortened]\n"
+            # Read bounded slice to look for compiler/test diagnostic lines in the middle.
+            stream.seek(0)
+            full_text = stream.read(min(size, 512_000)).decode("utf-8", "replace")
+            if size > 512_000:
+                stream.seek(size - min(size, 64_000))
+                tail_raw = stream.read(64_000).decode("utf-8", "replace")
+            else:
+                tail_raw = full_text
+            start_budget = max(200, (limit - len(marker)) // 4)
+            end_budget = max(200, (limit - len(marker)) // 3)
+            middle_budget = limit - start_budget - end_budget - len(marker) * 2
+            diagnostics = _extract_diagnostics(full_text[start_budget:-end_budget] if len(full_text) > start_budget + end_budget else "",
+                                               max(0, middle_budget)) if middle_budget > 200 else ""
+            if diagnostics:
+                start = full_text[:start_budget]
+                end = tail_raw[-end_budget:]
+                combined = start + marker + diagnostics + marker + end
+                if len(combined) <= limit:
+                    return combined
             start_size = (limit - len(marker)) // 2
             end_size = limit - len(marker) - start_size
-            stream.seek(0)
-            start = stream.read(start_size)
-            stream.seek(size - end_size)
-            return (start + marker + stream.read(end_size)).decode("utf-8", "replace")
+            return full_text[:start_size] + marker + tail_raw[-end_size:]
         stream.seek(max(0, size - limit))
         return stream.read(limit).decode("utf-8", "replace")
 
 
-def verify(integration, commit, run_dir, attempt, checks):
+def verify(integration, commit, run_dir, attempt, checks, *, default_vs_dev_env=None, preserve_lfs=None):
     proof_dir = run_dir / f"proof-{attempt}"
     proof_dir.mkdir()
     checkout = proof_dir / "checkout"
-    clone(integration, checkout, commit)
-    env = {key: value for key, value in os.environ.items() if not key.startswith(("GIT_", "COPILOT_"))
-           and key not in {"GH_TOKEN", "GITHUB_TOKEN", "TRACKER_TOKEN", "REPOSITORY_TOKEN", "SDLC_LOCAL_API_KEY"}}
-    env.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    clone(integration, checkout, commit, preserve_lfs=preserve_lfs)
+    build_dir = proof_dir / "build"
+    build_dir.mkdir(exist_ok=True)
+    cache_dir = run_dir / "cache"
+    cache_dir.mkdir(exist_ok=True)
+    base_env = _scrub_env(os.environ)
     results = []
     for number, check in enumerate(checks, 1):
         log = proof_dir / f"check-{number}.log"
-        argv = [sys.executable if argument == "{python}" else argument for argument in check["argv"]]
         result = {"name": check["name"], "argv": check["argv"], "log": log.relative_to(run_dir).as_posix(),
                   "exit_code": None, "status": "error"}
         started = monotonic()
         print(f"Checking {check['name']}", flush=True)
         with log.open("wb") as stream:
             try:
-                process = subprocess.run(argv, cwd=checkout, env=env, stdin=subprocess.DEVNULL,
+                argv = expand_check_argv(check["argv"], build_dir=build_dir, cache_dir=cache_dir, checkout=checkout)
+                vs_env_spec = check.get("vs_dev_env", default_vs_dev_env)
+                env = _scrub_env(vs_dev_environment(vs_env_spec)) if vs_env_spec else dict(base_env)
+                if check.get("env"):
+                    env.update(check["env"])
+                check_cwd = checkout / check["cwd"] if check.get("cwd") else checkout
+                if not check_cwd.is_dir():
+                    raise Blocked(f"Check working directory does not exist: {check['cwd']!r}")
+                process = subprocess.run(argv, cwd=check_cwd, env=env, stdin=subprocess.DEVNULL,
                                          stdout=stream, stderr=subprocess.STDOUT, timeout=check["timeout"], check=False)
                 result.update(exit_code=process.returncode, status="pass" if process.returncode == 0 else "fail")
-            except (OSError, subprocess.TimeoutExpired) as error:
+            except (Blocked, OSError, subprocess.TimeoutExpired) as error:
                 result["detail"] = str(error)
                 stream.write(f"\nRunner error: {error}\n".encode("utf-8", "replace"))
         if head(checkout) != commit or git(checkout, "status", "--porcelain", "--untracked-files=no"):
@@ -55,5 +126,7 @@ def verify(integration, commit, run_dir, attempt, checks):
         results.append(result)
         write_json(proof_dir / "results.json", {"commit": commit, "checks": results})
         if result["status"] == "error":
+            break
+        if result["status"] == "fail" and not check.get("continue_on_fail", False):
             break
     return results

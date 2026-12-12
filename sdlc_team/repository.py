@@ -1,11 +1,16 @@
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
-from .common import Blocked, repo_path
+from .common import Blocked, expand_focus_patterns, repo_path
 
 
-MAX_FILE = 24_000
+DEFAULT_MAX_FILE = 128_000
+DEFAULT_MAX_CONTEXT = 300_000
+DEFAULT_MAX_INVENTORY = 60_000
+MAX_FILE = DEFAULT_MAX_FILE
+NOISY_DIRS = {"bin", "obj", "packages", "node_modules", ".vs", "testresults", "x64", "debug", "release"}
 
 
 def git(cwd, *args, allowed=(0,), timeout=180, checkout_settings=False):
@@ -32,6 +37,22 @@ def head(repo):
     return git(repo, "rev-parse", "--verify", "HEAD").decode().strip()
 
 
+def repo_git_author(repo):
+    name = git(repo, "config", "--get", "user.name", allowed=(0, 1), checkout_settings=True).decode("utf-8", "replace").strip()
+    email = git(repo, "config", "--get", "user.email", allowed=(0, 1), checkout_settings=True).decode("utf-8", "replace").strip()
+    return name or "SDLC Team", email or "sdlc-team@localhost"
+
+
+def uses_git_lfs(repo):
+    attributes = Path(repo) / ".gitattributes"
+    if not attributes.is_file() or not shutil.which("git-lfs"):
+        return False
+    try:
+        return "filter=lfs" in attributes.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+
+
 def checkout_changed(repo):
     if not git(repo, "status", "--porcelain", checkout_settings=True):
         return False
@@ -42,21 +63,27 @@ def checkout_changed(repo):
     ))
 
 
-def clone(source, destination, commit, branch=None):
+def clone(source, destination, commit, branch=None, *, preserve_lfs=None):
+    use_lfs = uses_git_lfs(source) if preserve_lfs is None else bool(preserve_lfs)
     git(destination.parent, "clone", "--no-local", "--no-checkout", "--origin", "source",
-        "--", str(source), str(destination))
+        "--", str(source), str(destination), checkout_settings=use_lfs)
     git(destination, "config", "--remove-section", "remote.source")
     git(destination, "config", "core.autocrlf", "false")
     git(destination, "config", "core.hooksPath", os.devnull)
-    git(destination, "checkout", "--detach", commit)
+    git(destination, "checkout", "--detach", commit, checkout_settings=use_lfs)
     if branch:
         git(destination, "switch", "-c", branch)
 
 
 class Snapshot:
-    def __init__(self, repo):
+    def __init__(self, repo, *, max_file=DEFAULT_MAX_FILE, max_context=DEFAULT_MAX_CONTEXT,
+                 max_inventory=DEFAULT_MAX_INVENTORY):
         self.repo = repo
+        self.max_file = max_file
+        self.max_context = max_context
+        self.max_inventory = max_inventory
         self.entries = {}
+        self.file_formats = {}
         for entry in git(repo, "ls-tree", "-r", "-z", "HEAD").split(b"\0"):
             if not entry:
                 continue
@@ -81,29 +108,51 @@ class Snapshot:
         if mode not in {"100644", "100755"}:
             raise Blocked(f"{path!r} is not a regular Git file")
         size = int(git(self.repo, "cat-file", "-s", oid))
-        if size > MAX_FILE:
-            raise Blocked(f"{path!r} exceeds the {MAX_FILE}-byte per-file context limit")
+        if size > self.max_file:
+            raise Blocked(f"{path!r} exceeds the {self.max_file}-byte per-file context limit")
         data = git(self.repo, "cat-file", "blob", oid)
         try:
             if b"\0" in data:
                 raise UnicodeError("binary file")
-            return data.decode("utf-8")
+            has_bom = data.startswith(b"\xef\xbb\xbf")
+            text = data.decode("utf-8-sig" if has_bom else "utf-8")
         except UnicodeError as error:
             raise Blocked(f"{path!r} is not UTF-8 text") from error
+        newline = "\r\n" if "\r\n" in text else "\n"
+        self.file_formats[path] = (has_bom, newline)
+        return text.replace("\r\n", "\n")
 
-    def context(self, requested, editable=()):
+    def context(self, requested, editable=(), *, optional_read=()):
         contents = {path: self.read(path, missing=path in editable) for path in dict.fromkeys([*requested, *editable])}
-        if sum(len(value or "") for value in contents.values()) > 100_000:
-            raise Blocked("File context exceeds 100,000 characters. Narrow the job or ticket scope")
+        total = sum(len(value or "") for value in contents.values())
+        if total > self.max_context:
+            raise Blocked(f"File context exceeds {self.max_context:,} characters. Narrow the job or ticket scope")
+        for path in dict.fromkeys(optional_read):
+            if path in contents or path not in self.entries:
+                continue
+            try:
+                value = self.read(path)
+            except Blocked:
+                continue
+            if total + len(value) > self.max_context:
+                continue
+            contents[path] = value
+            total += len(value)
         return contents
 
     def inventory(self, focus):
-        prefixes = {path.rpartition("/")[0] for path in focus if "/" in path}
-        prioritized = sorted(self.entries, key=lambda path: (
-            path not in focus and not any(path.startswith(parent + "/") for parent in prefixes),
-            path.count("/"), path))
+        expanded_focus = set(expand_focus_patterns(focus, sorted(self.entries)))
+        prefixes = {path.rpartition("/")[0] for path in expanded_focus if "/" in path}
+
+        def sort_key(path):
+            parts = path.casefold().split("/")
+            noisy = any(part in NOISY_DIRS for part in parts[:-1])
+            in_focus = path in expanded_focus or any(path.startswith(parent + "/") for parent in prefixes)
+            return (noisy, not in_focus, path.count("/"), path)
+
+        prioritized = sorted(self.entries, key=sort_key)
         selected = []
-        remaining = 24_000
+        remaining = self.max_inventory
         for path in prioritized:
             remaining -= len(path) + 4
             if remaining < 0:
@@ -130,20 +179,32 @@ def safe_destination(repo, path):
     return target
 
 
-def commit_changes(repo, changes, message):
+def _encode_with_format(value, fmt):
+    has_bom, newline = fmt
+    normalized = value.replace("\r\n", "\n")
+    if newline == "\r\n":
+        normalized = normalized.replace("\n", "\r\n")
+    raw = normalized.encode("utf-8")
+    return (b"\xef\xbb\xbf" + raw) if has_bom else raw
+
+
+def commit_changes(repo, changes, message, *, file_formats=None, author=None):
     names = sorted(changes)
     targets = {name: safe_destination(repo, name) for name in names}
+    formats = file_formats or {}
     for name, value in changes.items():
         target = targets[name]
         if value is None:
             target.unlink()
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(value.encode("utf-8"))
+            fmt = formats.get(name, (False, "\n"))
+            target.write_bytes(_encode_with_format(value, fmt))
     git(repo, "add", "-A", "--", *names)
     staged = git(repo, "diff", "--cached", "--name-only", "-z").split(b"\0")
     actual = {name.decode("utf-8") for name in staged if name}
     if actual != set(names):
         raise Blocked(f"Staged files differ from the proposed changes: {sorted(actual)!r} vs {names!r}")
-    git(repo, "-c", "user.name=SDLC Team", "-c", "user.email=sdlc-team@localhost", "commit", "-m", message)
+    author_name, author_email = author or ("SDLC Team", "sdlc-team@localhost")
+    git(repo, "-c", f"user.name={author_name}", "-c", f"user.email={author_email}", "commit", "-m", message)
     return head(repo)

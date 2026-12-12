@@ -1,0 +1,48 @@
+{
+  "vs_dev_env": "x64",
+  "focus": [
+    "native/metrics_core.h",
+    "native/metrics_core.cpp",
+    "native/loader_test.cpp",
+    "src/AppCore/**"
+  ],
+  "write_paths": [
+    "native/**",
+    "src/AppCore/**",
+    "README.md",
+    "!tests/AppAcceptance/**"
+  ],
+  "documents": ["spec.md"],
+  "target_branch": "main",
+  "checks": [
+    {
+      "name": "Configure C++ MetricsCore DLL (VS 2026)",
+      "argv": ["{cmake}", "-S", "native", "-B", "{build_dir}/native", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"],
+      "timeout": 120
+    },
+    {
+      "name": "Build C++ MetricsCore DLL and LoaderTest",
+      "argv": ["{cmake}", "--build", "{build_dir}/native"],
+      "timeout": 180
+    },
+    {
+      "name": "Run C++ Dynamic DLL Loader Test",
+      "argv": ["{ctest}", "--test-dir", "{build_dir}/native", "--output-on-failure"],
+      "timeout": 60
+    },
+    {
+      "name": "Build and Run C# MEF + P/Invoke Acceptance Tests",
+      "argv": [
+        "{dotnet}", "run", "--project", "tests/AppAcceptance/AppAcceptance.csproj",
+        "-p:UseArtifactsOutput=true",
+        "-p:ArtifactsPath={build_dir}/cs-artifacts",
+        "--", "{build_dir}/native/MetricsCore.dll"
+      ],
+      "env": {
+        "DOTNET_NOLOGO": "1",
+        "DOTNET_CLI_TELEMETRY_OPTOUT": "1"
+      },
+      "timeout": 180
+    }
+  ]
+}

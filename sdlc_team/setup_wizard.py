@@ -10,6 +10,7 @@ from .job import read_project_profile, validate_checks
 from .providers import copilot_models, find_copilot, local_base_url, local_model_ids
 from .repository import git
 from .settings import DEFAULT_SETTINGS, TOOLKIT_ROOT, read_settings
+from .toolchain import discovered_tools
 
 
 COPILOT_ROLE_CHOICES = (
@@ -106,7 +107,7 @@ def configure_copilot(previous):
 
 
 def enable_copilot_ui_plugins(executable):
-    print("\nEnabling browser and computer use for future sessions in this Copilot CLI profile.", flush=True)
+    print("\nEnabling desktop (computer-use) and web (browser-use) testing plugins in this Copilot CLI profile.", flush=True)
     for name in ("browser-use", "computer-use"):
         try:
             result = subprocess.run([executable, "plugin", "enable", name], cwd=TOOLKIT_ROOT,
@@ -120,7 +121,7 @@ def enable_copilot_ui_plugins(executable):
             print(f"Could not enable {name}. {detail}".rstrip())
         else:
             print(f"Enabled {name}.")
-    print("Browser use also needs Node.js 22+ on PATH and the GitHub Copilot browser extension. Use /mcp list in a new CLI session to check both tools.")
+    print("Use computer-use for WPF/MFC desktop smoke tests and browser-use for ASP.NET Core web UI checks. Run /mcp list in a new CLI session to verify.")
 
 
 def configure_custom_copilot_models(executable, previous):
@@ -252,9 +253,12 @@ def show_next_steps(client, settings_path):
     elif client == 2:
         print("Copilot app: Open local folder, then choose a session on This computer.")
         print("Optional: In Customize, add your team's published plugin marketplace and install sdlc-team.")
-    else:
+    elif client == 3:
         command = "double-click Start SDLC Team.cmd" if os.name == "nt" else "run python3 -m sdlc_team chat"
         print(f"For terminal chat, {command}. Use a signed-in Copilot CLI.")
+    else:
+        print("Visual Studio 2026: Run `Start SDLC Team.cmd` (or open Developer PowerShell) to run the Copilot CLI plugin alongside your solution.")
+        print("Optional: run `python -m sdlc_team export-agents <solution-repo>\\.github\\agents` to make the specialist agents available inside Visual Studio Copilot Chat.")
     print("\nPaste this into chat:")
     settings = "with my saved settings" if settings_path == DEFAULT_SETTINGS else f"using `{settings_path}`"
     print(f"Use SDLC Team to plan sample ticket DEMO-12 {settings}. Show me the plan first.")
@@ -277,6 +281,10 @@ def setup_wizard(settings_path):
     if not shutil.which("git"):
         raise Blocked("Install Git and reopen setup. https://git-scm.com/downloads")
     print(f"Python {sys.version_info.major}.{sys.version_info.minor} and Git are available.")
+    detected = [label for key, label in (("msbuild", "MSBuild"), ("dotnet", "dotnet"), ("cmake", "CMake"))
+                if key in discovered_tools()]
+    if detected:
+        print("Detected build tools: " + ", ".join(detected) + ".")
     settings_path = settings_path.resolve()
     try:
         previous = read_settings(settings_path) if settings_path.is_file() else {}
@@ -285,7 +293,7 @@ def setup_wizard(settings_path):
         if not yes("Replace that settings file"):
             return 0
         previous = {}
-    mode = choose("Which model should the team use?", ["GitHub Copilot subscription (work)", "Local test model"],
+    mode = choose("Which model should the team use?", ["GitHub Copilot subscription (work)", "Local test model (development only)"],
                   default=2 if previous.get("provider") == "local" else 1)
     if mode == 1:
         values, can_demo = configure_copilot(previous)
@@ -296,9 +304,14 @@ def setup_wizard(settings_path):
         if previous.get("provider") == "local" and "role_models" in previous:
             values["role_models"] = previous["role_models"]
     values.update(configure_project(previous))
-    client = choose("Where will you start work?", ["VS Code", "GitHub Copilot app", "Copilot CLI in a terminal"])
+    client = choose("Where will you start work?", [
+        "VS Code",
+        "GitHub Copilot app",
+        "Copilot CLI in a terminal",
+        "Visual Studio 2026 (with Copilot CLI / .github/agents)",
+    ])
     executable = values.get("copilot_exe")
-    enable_ui = bool(executable) and yes("Enable browser and computer use in your Copilot CLI profile", default=True)
+    enable_ui = bool(executable) and yes("Enable desktop (computer-use) and web (browser-use) testing plugins in Copilot CLI", default=True)
     if not yes("Save these settings", default=True):
         print("Setup ended. The settings file was left alone.")
         return 0

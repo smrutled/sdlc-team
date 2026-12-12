@@ -1,6 +1,6 @@
 import re
 
-from .common import Blocked, fields, paths, string, strings
+from .common import Blocked, fields, match_path, paths, string, strings
 from .repository import MAX_FILE
 
 
@@ -33,7 +33,7 @@ def plan_tasks(response, snapshot, authorized, documents=()):
         read, write = paths(task["read"]), paths(task["write"])
         if not criteria or not write or len(deps) != len(set(deps)) or any(dep not in prior for dep in deps):
             raise Blocked(f"{ticket} needs criteria, edit paths, and unique dependencies listed earlier in the plan")
-        if authorized and any(path not in authorized for path in write):
+        if authorized and any(not match_path(path, authorized) for path in write):
             raise Blocked(f"{ticket} requests writes outside the job's write_paths")
         if any(overlap(a, b) for index, a in enumerate(write) for b in write[index + 1:]):
             raise Blocked(f"{ticket} lists conflicting output paths")
@@ -58,7 +58,7 @@ def plan_tasks(response, snapshot, authorized, documents=()):
     return tasks
 
 
-def edits(response, original, allowed):
+def edits(response, original, allowed, *, max_file=MAX_FILE):
     fields(response, ("summary", "edits"))
     string(response["summary"], 1000)
     operations = response["edits"]
@@ -73,15 +73,15 @@ def edits(response, original, allowed):
         current = updated[path]
         if op == "replace":
             fields(edit, ("op", "path", "old", "text"))
-            old = string(edit["old"], MAX_FILE)
+            old = string(edit["old"], max_file).replace("\r\n", "\n")
             if current is None or current.count(old) != 1:
                 raise Blocked(f"The replacement anchor must occur exactly once in {path}")
-            updated[path] = current.replace(old, edit_text(edit["text"]), 1)
+            updated[path] = current.replace(old, edit_text(edit["text"]).replace("\r\n", "\n"), 1)
         elif op == "create":
             fields(edit, ("op", "path", "text"))
             if current is not None:
                 raise Blocked(f"Create requires a new path: {path}")
-            updated[path] = edit_text(edit["text"])
+            updated[path] = edit_text(edit["text"]).replace("\r\n", "\n")
         elif op == "delete":
             fields(edit, ("op", "path"))
             if current is None:
@@ -89,8 +89,8 @@ def edits(response, original, allowed):
             updated[path] = None
         else:
             raise Blocked("The edit operation must be create, replace or delete")
-        if updated[path] is not None and len(updated[path].encode("utf-8")) > MAX_FILE:
-            raise Blocked(f"The result for {path} exceeds {MAX_FILE} bytes")
+        if updated[path] is not None and len(updated[path].encode("utf-8")) > max_file:
+            raise Blocked(f"The result for {path} exceeds {max_file} bytes")
     changes = {path: value for path, value in updated.items() if value != original[path]}
     if not changes:
         raise Blocked("The edits produce no changes")
@@ -109,20 +109,29 @@ def edit_text(value):
 
 def review(response, payload):
     fields(response, ("verdict", "findings", "summary"))
-    string(response["summary"], 1800)
+    try:
+        string(response["summary"], 4000)
+    except Blocked as error:
+        raise Blocked(f"Review field 'summary' is invalid: {error}") from error
     if response["verdict"] not in ("pass", "changes_requested"):
         raise Blocked("Review verdict must be pass or changes_requested")
     findings = response["findings"]
     if not isinstance(findings, list) or len(findings) > 12 or bool(findings) != (response["verdict"] == "changes_requested"):
         raise Blocked("A review needs findings if and only if it requests changes")
-    evidence = [payload["diff"], *[item or "" for item in payload["candidate_files"].values()],
-                *payload["job"]["acceptance"], *payload["job"].get("documents", {}).values(),
-                *[check["output_tail"] for check in payload["proof"]["checks"]]]
+    evidence = [
+        payload["diff"],
+        *[item or "" for item in payload["candidate_files"].values()],
+        *[item or "" for item in payload.get("context_files", {}).values()],
+        *payload["job"]["acceptance"],
+        *payload["job"].get("documents", {}).values(),
+        *[check.get("output_tail", "") for check in payload["proof"]["checks"]],
+    ]
+    normalized_evidence = [source.replace("\r\n", "\n") for source in evidence]
     for finding in findings:
         fields(finding, ("location", "problem", "quote"))
         string(finding["location"], 300)
-        string(finding["problem"], 1200)
-        quote = string(finding["quote"], 500)
-        if not any(quote in source for source in evidence):
+        string(finding["problem"], 2000)
+        quote = string(finding["quote"], 1000).replace("\r\n", "\n")
+        if not any(quote in source for source in normalized_evidence):
             raise Blocked(f"Review quote for {finding['location']!r} did not occur in the supplied evidence")
     return response

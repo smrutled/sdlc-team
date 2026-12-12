@@ -1,0 +1,51 @@
+{
+  "vs_dev_env": "x64",
+  "focus": [
+    "src/**/*.cs",
+    "native/**/*.h",
+    "native/**/*.cpp"
+  ],
+  "write_paths": [
+    "src/**",
+    "native/**",
+    "tests/**",
+    "!tests/GoldenBaselines/**",
+    "!**/*.sln",
+    "!**/*.slnx"
+  ],
+  "target_branch": "main",
+  "limits": {
+    "max_file_bytes": 160000,
+    "max_context_chars": 350000,
+    "max_diff_bytes": 300000,
+    "max_log_bytes": 16000
+  },
+  "checks": [
+    {
+      "name": "MSBuild Solution (x64 Release)",
+      "argv": [
+        "{msbuild}",
+        "YourApp.sln",
+        "/m",
+        "/p:Configuration=Release",
+        "/p:Platform=x64",
+        "/v:minimal"
+      ],
+      "timeout": 600
+    },
+    {
+      "name": "C# Unit Tests (dotnet test)",
+      "argv": [
+        "{dotnet}",
+        "test",
+        "tests/AppTests/AppTests.csproj",
+        "--no-build",
+        "-c",
+        "Release",
+        "--verbosity",
+        "normal"
+      ],
+      "timeout": 300
+    }
+  ]
+}

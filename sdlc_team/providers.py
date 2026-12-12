@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,6 +16,8 @@ from .common import Blocked, write_json
 
 
 COPILOT_MODEL_ID = re.compile(r"[a-zA-Z0-9._-]{1,180}")
+COPILOT_REASONING_LEVELS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+THINK_BLOCK = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -30,9 +33,22 @@ class TruncatedReply(Blocked):
 
 
 def json_reply(raw):
-    raw = raw.strip()
-    fenced = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", raw, re.IGNORECASE | re.DOTALL)
-    result = json.loads(fenced[1] if fenced else raw)
+    text = THINK_BLOCK.sub("", raw).strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", text, re.IGNORECASE | re.DOTALL)
+    candidate = fenced[1].strip() if fenced else text
+    try:
+        result = json.loads(candidate)
+    except ValueError:
+        fenced_inner = re.search(r"```(?:json)?\s*\n(.*?)\n```", text, re.IGNORECASE | re.DOTALL)
+        if fenced_inner:
+            result = json.loads(fenced_inner[1].strip())
+        else:
+            start = text.find("{")
+            end = text.rfind("}")
+            if start != -1 and end > start:
+                result = json.loads(text[start:end + 1])
+            else:
+                raise
     if not isinstance(result, dict):
         raise Blocked("The model must return one JSON object")
     return result
@@ -44,6 +60,21 @@ def local_base_url(url):
             or endpoint.query or endpoint.fragment):
         raise Blocked("Enter an HTTP(S) model URL without credentials, a query, or a fragment")
     return url.rstrip("/")
+
+
+def local_endpoints(value):
+    if not value:
+        return []
+    raw_items = [value] if isinstance(value, str) else list(value)
+    urls = []
+    for item in raw_items:
+        if not isinstance(item, str):
+            raise Blocked("Local endpoints must be URL strings")
+        for piece in item.split(","):
+            piece = piece.strip()
+            if piece:
+                urls.append(local_base_url(piece))
+    return list(dict.fromkeys(urls))
 
 
 def local_json(url, timeout, body=None):
@@ -63,9 +94,9 @@ def local_json(url, timeout, body=None):
         with opener.open(request, timeout=timeout) as response:
             if response.status != 200:
                 raise Blocked(f"Local model returned HTTP {response.status}")
-            raw = response.read(2_000_001)
-            if len(raw) > 2_000_000:
-                raise Blocked("Local model response exceeded 2 MB")
+            raw = response.read(4_000_001)
+            if len(raw) > 4_000_000:
+                raise Blocked("Local model response exceeded 4 MB")
             return json.loads(raw)
     except HTTPError as error:
         raise Blocked(f"Local model returned HTTP {error.code}") from error
@@ -84,15 +115,37 @@ def local_model_ids(endpoint):
 
 class LocalModel:
     def __init__(self, args):
-        if not args.model or not args.endpoint:
-            raise Blocked("The local provider requires --model and --endpoint")
-        self.url = local_base_url(args.endpoint) + "/chat/completions"
+        configured = getattr(args, "endpoints", None) or getattr(args, "endpoint", None)
+        endpoints = local_endpoints(configured)
+        if not args.model or not endpoints:
+            raise Blocked("The local provider requires --model and at least one --endpoint")
+        self.urls = [url + "/chat/completions" for url in endpoints]
+        self.url = self.urls[0]
         self.model = args.model
         self.timeout = args.model_timeout
         self.reasoning = args.reasoning_effort
-        self.max_output_tokens = args.max_output_tokens or 8000
+        self.max_output_tokens = args.max_output_tokens or 12000
+        self._lock = threading.Lock()
+        self._in_flight = [0] * len(self.urls)
+        self._cursor = 0
 
-    def complete(self, role, payload, *, model=None):
+    def _acquire_endpoint(self, excluded=()):
+        with self._lock:
+            candidates = [i for i in range(len(self.urls)) if i not in excluded]
+            if not candidates:
+                return None
+            # Pick least-in-flight endpoint, breaking ties via round-robin cursor.
+            order = sorted(candidates, key=lambda idx: (self._in_flight[idx], (idx - self._cursor) % len(self.urls)))
+            chosen = order[0]
+            self._in_flight[chosen] += 1
+            self._cursor = (chosen + 1) % len(self.urls)
+            return chosen
+
+    def _release_endpoint(self, index):
+        with self._lock:
+            self._in_flight[index] = max(0, self._in_flight[index] - 1)
+
+    def complete(self, role, payload, *, model=None, reasoning_effort=None):
         body = {
             "model": model or self.model,
             "messages": [{"role": "system", "content": role}, {"role": "user", "content": payload}],
@@ -100,9 +153,29 @@ class LocalModel:
             "max_tokens": self.max_output_tokens,
             "temperature": 0.2,
         }
-        if self.reasoning:
-            body["reasoning_effort"] = self.reasoning
-        data = local_json(self.url, self.timeout, body)
+        effort = reasoning_effort if reasoning_effort is not None else self.reasoning
+        if effort:
+            body["reasoning_effort"] = effort
+        tried = []
+        last_error = None
+        while len(tried) < len(self.urls):
+            index = self._acquire_endpoint(excluded=tried)
+            if index is None:
+                break
+            url = self.urls[index]
+            try:
+                data = local_json(url, self.timeout, body)
+                break
+            except Blocked as error:
+                last_error = error
+                tried.append(index)
+                if len(tried) >= len(self.urls):
+                    raise
+            finally:
+                self._release_endpoint(index)
+        else:
+            raise last_error or Blocked("No healthy local model endpoints available")
+
         try:
             choice = data["choices"][0]
             content = choice["message"]["content"]
@@ -114,12 +187,18 @@ class LocalModel:
             reported = data.get("model")
             return Completion(content, reported if isinstance(reported, str) else None)
         except (KeyError, IndexError, TypeError) as error:
-            raise Blocked(f"Local model returned an invalid completion from {self.url}") from error
+            raise Blocked(f"Local model returned an invalid completion from {url}") from error
 
 
 def validate_copilot_model(model):
     if not COPILOT_MODEL_ID.fullmatch(model):
         raise Blocked(f"Use a Copilot subscription model ID from /model. Invalid ID: {model!r}")
+
+
+def validate_copilot_reasoning_effort(level):
+    if level not in COPILOT_REASONING_LEVELS:
+        allowed = ", ".join(sorted(COPILOT_REASONING_LEVELS))
+        raise Blocked(f"Invalid Copilot reasoning effort {level!r}. Use one of: {allowed}")
 
 
 def copilot_subscription_env(directory):
@@ -239,6 +318,9 @@ class CopilotModel:
             raise Blocked("Copilot CLI executable not found. Set --copilot-exe to its full path")
         self.model = args.model or "auto"
         validate_copilot_model(self.model)
+        self.reasoning = getattr(args, "reasoning_effort", None)
+        if self.reasoning:
+            validate_copilot_reasoning_effort(self.reasoning)
         self.cwd = run_dir / "copilot"
         self.cwd.mkdir()
         self.env = copilot_subscription_env(self.cwd)
@@ -250,13 +332,21 @@ class CopilotModel:
                         "--disable-mcp-server=computer-use", "--available-tools=glob", "--deny-tool=read",
                         "--deny-tool=write", "--deny-tool=shell", "--deny-tool=url", "--deny-tool=memory",
                         "--sync-session=off"]
-    def complete(self, role, payload, *, model=None):
+
+    def complete(self, role, payload, *, model=None, reasoning_effort=None):
         requested = model or self.model
         validate_copilot_model(requested)
+        effort = reasoning_effort if reasoning_effort is not None else getattr(self, "reasoning", None)
+        cmd = [*self.command, f"--model={requested}"]
+        if effort:
+            validate_copilot_reasoning_effort(effort)
+            # Copilot CLI rejects --reasoning-effort when --model=auto is selected.
+            if requested != "auto":
+                cmd.append(f"--reasoning-effort={effort}")
         # Use stdin to avoid the Windows command-line length limit. Neutralize @-mentions in data.
         prompt = role + "\n\nInput (JSON data):\n" + payload.replace("@", r"\u0040")
         try:
-            result = subprocess.run([*self.command, f"--model={requested}"], cwd=self.cwd, env=self.env, input=prompt, encoding="utf-8",
+            result = subprocess.run(cmd, cwd=self.cwd, env=self.env, input=prompt, encoding="utf-8",
                                     errors="replace", capture_output=True, timeout=self.timeout, check=False)
         except (OSError, subprocess.TimeoutExpired) as error:
             raise Blocked(f"Copilot CLI could not complete the request: {error}") from error
@@ -272,3 +362,13 @@ def find_copilot(command="copilot"):
     executable = shutil.which(command)
     if executable and (os.name != "nt" or Path(executable).suffix.lower() == ".exe"):
         return str(Path(executable).resolve())
+    if os.name == "nt" and command in {"copilot", "copilot.exe"}:
+        candidates = [
+            Path(os.environ.get("LOCALAPPDATA", "")) / "GitHubCopilotCLI" / "copilot.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "GitHub Copilot CLI" / "copilot.exe",
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links" / "copilot.exe",
+        ]
+        for candidate in candidates:
+            if candidate.is_file():
+                return str(candidate.resolve())
+    return None
