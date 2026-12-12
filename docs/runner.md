@@ -4,6 +4,8 @@ Run a development task through planning, implementation, independent review, and
 
 For chat setup, start with [the quick start](../README.md). Run commands in this guide from the repository root.
 
+`python -m sdlc_team setup` saves local defaults, including a provider and optionally a product checkout and its approved profile. Pass `--settings .sdlc-settings.local.json` to a `run` invocation to use them. Explicit command options take precedence. A saved test profile applies only to its saved project checkout. Output, review, and approval rules are the same with or without a settings file.
+
 ## How the team works
 
 | Role | Responsibility |
@@ -14,7 +16,7 @@ For chat setup, start with [the quick start](../README.md). Run commands in this
 | Repair specialist | Addresses concrete check failures or review findings within the plan's allowed paths, subject to a retry budget. |
 | Runner | Owns the board, validates proposals, commits in the isolated clone, runs operator-configured commands, and prepares the handoff. |
 
-The model never supplies the commands the runner executes. The runner verifies the candidate commit in a fresh clone and requires every configured check to exit zero and a passing independent review. A repair creates a new commit and repeats both gates. A task's `done` state means it passed those gates and is awaiting human review. Each model call gets only the context needed for its stage. A single model can fill every role.
+The model never supplies the commands the runner executes. The runner verifies the candidate commit in a fresh clone. It sends failures straight to the repair specialist when the repair budget allows and requests independent review once every required check exits zero. A review finding can also trigger a repair. Each repair creates a new commit and starts a fresh verification round. A task's `done` state means checks and independent review passed and the change is awaiting human review.
 
 ## Try it locally
 
@@ -25,7 +27,7 @@ python examples/create_demo.py ../sdlc-demo-game --scenario game
 python -m sdlc_team run --repo ../sdlc-demo-game --ticket-md examples/tickets/DEMO-24.md --project-profile examples/game/project-profile.json --runs ../sdlc-runs --provider local --endpoint http://your-model-host:8888/v1 --model YOUR_MODEL_ID --repairs 2 --plan-only
 ```
 
-Use the server's advertised model ID from `/v1/models`. Set `SDLC_LOCAL_API_KEY` in the process environment if your local endpoint requires a bearer token. Use `--reasoning-effort` only when the endpoint supports it. Start with `--workers 2` and adjust for endpoint capacity. For a smaller parallel test, create the default demo without `--scenario game` and use `--ticket-json examples/tickets/DEMO-12.json --project-profile examples/utilities-project-profile.json`.
+Use the server's advertised model ID from `/v1/models`. Set `SDLC_LOCAL_API_KEY` in the process environment if your local endpoint requires a bearer token. Use `--reasoning-effort` only when the endpoint supports it. The local output budget defaults to 8,000 tokens and can be set with `--max-output-tokens`. A reply the local server reports as truncated is retried once with instructions to stay within that budget. Start with `--workers 2` and adjust for endpoint capacity. For a smaller parallel test, create the default demo without `--scenario game` and use `--ticket-json examples/tickets/DEMO-12.json --project-profile examples/utilities-project-profile.json`.
 
 ## Use GitHub Copilot on the work machine
 
@@ -37,6 +39,18 @@ python -m sdlc_team run --repo ../app --job ../inputs/job.json --ticket-json ../
 
 For a service account, sign in as the identity that will actually run the job and configure approved Copilot authentication for that identity. You can set `COPILOT_HOME` during sign-in and pass the same settings directory with `--copilot-home` for the run. A dedicated Copilot home without interactive MCPs or plugins is suitable for unattended inference. Keep the interactive plugin and company connectors in the regular Copilot profile. See [Copilot CLI authentication](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli) and [programmatic use](https://docs.github.com/en/copilot/how-tos/copilot-cli/automate-copilot-cli/run-cli-programmatically).
 
+### Choose a model for each role
+
+In interactive setup, choose a Copilot preset or **Choose a model for each role from my Copilot account**. The picker queries the signed-in CLI for its current model catalog without sending a model prompt. Business users see the models available under their organization's policies. Sign in to the work account before configuring a work profile. [GitHub's guide to Copilot Business model access](https://docs.github.com/en/copilot/how-tos/copilot-on-github/set-up-copilot/configure-access-to-ai-models)
+
+Choose a default model and give individual roles their own assignments as needed. For a shared configuration, use the `role_models` map in [the example settings file](../examples/copilot-role-models.json). Roles omitted from the map use the run's default model. The runner applies these settings to its own planning, implementation, and review calls, including runs started from chat with the `sdlc-run` skill.
+
+```sh
+python -m sdlc_team run --repo ../app --job ../inputs/job.json --settings examples/copilot-role-models.json
+```
+
+Open `/model` in the standalone Copilot CLI to check availability for the CLI sign-in. The runner blocks a pinned call if Copilot rejects its model or reports a different one. Use `--role-model ROLE=MODEL` for an explicit override. If the CLI does not offer Haiku 5.5, choose the two-model preset in setup or add `--role-model checker=gpt-6-luna --role-model misc=mai-code-2-flash`. Each `run-summary.md` lists the configured selections and links to the CLI-reported models for completed calls. A resumed worker draft is regenerated if its role's model selection changes.
+
 ### Interactive plugin and individual agents
 
 Set `SDLC_TEAM_HOME` to the toolkit's absolute path. From the toolkit root, run `$env:SDLC_TEAM_HOME = (Get-Location).Path` in PowerShell or `export SDLC_TEAM_HOME="$PWD"` in a POSIX shell. Start `copilot --plugin-dir ./` to load the plugin for one session, or pass the toolkit's absolute path to `--plugin-dir` from another directory. For a managed rollout, publish this directory through your company's Copilot plugin marketplace. In CLI 1.0.125, `copilot plugin install ./` also works, with a deprecation warning for direct installs.
@@ -45,7 +59,17 @@ Set `SDLC_TEAM_HOME` to the toolkit's absolute path. From the toolkit root, run 
 - Ask Copilot to use `sdlc-handoff` to verify and present a completed candidate or, when explicitly authorized, submit it through your configured Git host MCP tool.
 - Use `/agent` or ask the main Copilot agent to delegate a scoped task to `sdlc-chief`, `sdlc-feature-dev`, `sdlc-bug-hunter`, `sdlc-misc`, `sdlc-checker`, or `sdlc-repair`. These native profiles accept the inputs described in their prompts and return proposals. To deploy just the profiles in a repo, run `python -m sdlc_team export-agents ../app/.github/agents`.
 
+Direct delegation to a native profile follows Copilot's custom-agent configuration. In the CLI, an explicit per-call model takes precedence over the user's `subagents` settings and the `.agent.md` model field. A parent session using server-selected Auto can cause a subagent to inherit the session model. [Copilot CLI model precedence and custom agent fields](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference#custom-agent-frontmatter-fields)
+
 The plugin requires a Copilot session for interactive execution. The standalone runner can use either provider and is the reliable entry point for automation. See [Copilot custom agents](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/create-custom-agents-for-cli) and [plugin packaging](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/plugins-creating).
+
+### Browser and desktop smoke tests
+
+The Copilot setup wizard defaults to enabling the CLI's bundled `browser-use` and `computer-use` plugins. The setting applies to future sessions in the current CLI profile. Organization policy and Copilot's ordinary tool approvals still apply. Marketplace installation loads the SDLC Team plugin. Run the setup wizard to configure the CLI profile. [Copilot CLI plugin activation](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference)
+
+In a new interactive CLI session, check `/mcp list`, `/computer show`, or `/browser-use:doctor`. Browser use requires Node.js 22 or later and the GitHub Copilot browser extension. Computer use requires a supported local desktop and may ask for OS permissions. [Browser requirements](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/browser-use) · [Desktop requirements](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/computer-use)
+
+For example, ask in chat, “Use browser testing to try pause and resume in the verified Fuse Garden candidate. Report what happened.” The Python runner verifies the candidate with its saved test commands. Interactive smoke tests add firsthand observations for the human review.
 
 ## Tickets, documents, and verification inputs
 
@@ -74,11 +98,13 @@ python -m sdlc_team mcp-ticket --config ../inputs/mcp-config.json --server ticke
 
 Add `--plan-only` to the normal run command to write `plan.md`, `plan.json`, and a board without coding. To execute after inspecting the plan, launch the same command with `--use-plan /path/to/plan.json`. A saved plan is pinned to the normalized job and the Git base commit. The same issue, profile, and document inputs must be available. `python -m sdlc_team status <run-directory>` prints its machine-readable board. `run` exits `0` for `planned` or `ready_for_human_review` and `2` for a blocked run.
 
+When a worker fails, independent work can still finish and dependents of the failed ticket are marked as waiting. Read `run-summary.md` for individual outcomes and links to verification logs. To retry the same approved plan, use the same job inputs, replacing any mode flag with `--resume <prior-run-directory>`. The runner starts in a new clone, validates the saved plan against the same base and normalized job, and replays drafts whose recorded inputs and response match. It reruns tickets without matching drafts and performs fresh checks and review. Earlier runs with a saved plan can also be retried. Drafts without a validation receipt are regenerated.
+
 Use the normal `run` invocation as a Windows Task Scheduler action, cron command, or a stage in your existing CI pipeline. Set its working directory to this toolkit and use absolute paths and a clean checkout for the job. If a pipeline fetches a ticket through MCP, put `mcp-ticket` before `run` with a fresh issue output path. Collect the per-run artifacts and treat `board.json` as the status authority. The scheduler should register the frequency and the list of approved jobs. Each invocation creates a separate run. Repeated invocations of the same job produce independent candidates, so deduplicate by issue key and base in the calling system if necessary.
 
 ## Hand off to a Git hosting service
 
-Successful runs contain `board.json`, `plan.json`, `proof-N/results.json`, command logs, `review-N.json`, `candidate.diff`, `candidate.bundle`, `handoff.json`, and `pull-request.md`. The run prints the directory. The verification clone and initial candidate clone also remain available there to inspect. A blocked run can contain a provisional diff and logs. Check the final board status before using any candidate.
+Successful runs contain `run-summary.md`, `board.json`, `plan.json`, `proof-N/results.json`, command logs, `review-N.json`, `candidate.diff`, `candidate.bundle`, `handoff.json`, and `pull-request.md`. The run prints the directory and progress for each ticket and check. The verification clone and initial candidate clone also remain available there to inspect. A check launch error or timeout blocks the run and links its log directly from the summary. Use `--repairs 0` to inspect the first verification failure before asking for a repair. Check the final board status before using any candidate.
 
 From a clone of the target Git repo with the recorded base commit, import the verified branch locally. Substitute the full source branch from `handoff.json` for both occurrences of `SOURCE-BRANCH`.
 
@@ -91,7 +117,7 @@ Review the diff and push that branch through your normal Git process when ready.
 
 ## Limits and checks
 
-Run the toolkit checks with `python -m unittest discover -s tests -v`. `--use-plan` runs an existing plan in a new directory. An interrupted or blocked execution can be inspected through its board and logs before starting a fresh run.
+Run the toolkit checks with `python -m unittest discover -s tests -v`. `--use-plan` runs an existing plan in a new directory. `--resume` also reuses matching worker drafts.
 
 The starter handles small, scoped UTF-8 code changes in regular Git files. It bounds plan size, supplied context, and diff length so review receives the full candidate. Large generated files, binaries, and submodule changes require a different workflow. A clean clone provides version-control isolation. Configured checks execute candidate software with the permissions of the operating-system account. Use your CI or a dedicated VM when running code from repositories you do not fully trust. Keep run directories, prompts, and logs under the same data policy as your source and tickets.
 

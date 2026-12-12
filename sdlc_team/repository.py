@@ -8,12 +8,15 @@ from .common import Blocked, repo_path
 MAX_FILE = 24_000
 
 
-def git(cwd, *args, allowed=(0,), timeout=180):
+def git(cwd, *args, allowed=(0,), timeout=180, checkout_settings=False):
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
-    command = ["git", "--literal-pathspecs", "-c", "core.hooksPath=" + os.devnull,
-               "-c", "core.autocrlf=false", "-c", "protocol.file.allow=always",
-               "-c", "protocol.allow=never", "-c", "commit.gpgsign=false", *args]
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+    command = ["git", "--literal-pathspecs", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
+               "-c", "protocol.file.allow=always", "-c", "protocol.allow=never", "-c", "commit.gpgsign=false"]
+    if not checkout_settings:
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        command += ["-c", "core.autocrlf=false"]
+    command.extend(args)
     try:
         result = subprocess.run(command, cwd=cwd, env=env, capture_output=True, stdin=subprocess.DEVNULL,
                                 timeout=timeout, check=False)
@@ -27,6 +30,16 @@ def git(cwd, *args, allowed=(0,), timeout=180):
 
 def head(repo):
     return git(repo, "rev-parse", "--verify", "HEAD").decode().strip()
+
+
+def checkout_changed(repo):
+    if not git(repo, "status", "--porcelain", checkout_settings=True):
+        return False
+    # A stale index stat entry can report a CRLF-only change even when the normalized diff is empty.
+    diff_names = ("diff", "--name-only", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none")
+    return any(git(repo, *args, checkout_settings=True) for args in (
+        diff_names, (*diff_names, "--cached"), ("ls-files", "--others", "--exclude-standard"),
+    ))
 
 
 def clone(source, destination, commit, branch=None):

@@ -5,9 +5,11 @@ import unittest
 from pathlib import Path
 
 from examples.create_demo import create_demo
+from sdlc_team.checks import log_excerpt
 from sdlc_team.common import Blocked, read_json, repo_path, write_json
 from sdlc_team.job import load_job
 from sdlc_team.protocol import edits, plan_tasks
+from sdlc_team.providers import Completion, TruncatedReply
 from sdlc_team.repository import Snapshot, git, head
 from sdlc_team.workflow import Workflow, export_agents
 
@@ -45,9 +47,15 @@ class ScriptedModel:
         elif role.startswith("You are the repair"):
             if data["proof"]["checks"][0]["exit_code"] == 0:
                 raise AssertionError("Expected a failed test before repair")
+            if "review" in data or "candidate_files" in data:
+                raise AssertionError("Repair should get the check evidence and one copy of the editable files")
+            if "AssertionError" not in data["proof"]["checks"][0]["output_excerpt"]:
+                raise AssertionError("Repair should receive failure output")
             result = {"summary": "Restore behavior", "edits": [{"op": "replace", "path": "numbers_tool.py",
                       "old": "3 * value", "text": "2 * value"}]}
         elif role.startswith("You are CHECKER"):
+            if any(check["exit_code"] != 0 for check in data["proof"]["checks"]):
+                raise AssertionError("Independent review should receive a candidate with passing checks")
             result = {"summary": "Reviewed", "verdict": "pass", "findings": []}
             if not self.reviewer_passes:
                 result.update(verdict="changes_requested", findings=[{"location": "numbers_tool.py",
@@ -67,13 +75,13 @@ class WorkflowTests(unittest.TestCase):
         create_demo(self.repo)
         self.original_commit = head(self.repo)
 
-    def workflow(self, name, model=None, repairs=0):
+    def workflow(self, name, model=None, repairs=0, role_models=None):
         run_path = self.root / name
         run_path.mkdir()
         job = {"goal": "Test deterministic gates", "acceptance": ["Existing tests pass"], "focus": [],
                "write_paths": ["numbers_tool.py", "text_tool.py"], "target_branch": "main",
                "checks": [{"name": "Unittest", "argv": ["{python}", "-m", "unittest", "discover"], "timeout": 15}]}
-        workflow = Workflow(self.repo, run_path, job, 2, repairs, "test", "scripted")
+        workflow = Workflow(self.repo, run_path, job, 2, repairs, "test", "scripted", role_models=role_models)
         workflow.provider = model or ScriptedModel()
         return workflow
 
@@ -87,6 +95,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(before["checks"][0]["exit_code"], 1)
         self.assertEqual(after["checks"][0]["exit_code"], 0)
         self.assertEqual(workflow.board["status"], "ready_for_human_review")
+        self.assertFalse((run / "review-1.json").exists())
+        self.assertEqual(read_json(run / "review-2.json")["verdict"], "pass")
+        self.assertIn("review deferred until checks pass", (run / "run-summary.md").read_text(encoding="utf-8"))
         self.assertTrue((run / "pull-request.md").is_file())
         git(self.repo, "bundle", "verify", str(run / "candidate.bundle"))
         self.assertEqual(head(self.repo), self.original_commit)
@@ -99,12 +110,74 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(workflow.board["attempts"][0]["checks"][0]["exit_code"], 0)
         self.assertFalse((workflow.run_dir / "candidate.bundle").exists())
 
-    def test_check_failure_blocks_even_when_reviewer_passes(self):
+    def test_check_failure_blocks_without_spending_a_review_call(self):
         workflow = self.workflow("check-blocked")
-        with self.assertRaises(Blocked):
+        with self.assertRaisesRegex(Blocked, "Required checks failed.*Unittest"):
             workflow.execute()
-        self.assertEqual(workflow.board["attempts"][0]["verdict"], "pass")
+        self.assertNotIn("verdict", workflow.board["attempts"][0])
         self.assertFalse((workflow.run_dir / "pull-request.md").exists())
+
+    def test_check_launch_error_links_evidence_and_skips_models(self):
+        workflow = self.workflow("missing-executable", ScriptedModel(True), repairs=1)
+        workflow.job["checks"][0]["argv"] = [str(self.root / "missing-executable")]
+        with self.assertRaisesRegex(Blocked, "could not verify the candidate") as raised:
+            workflow.execute()
+        workflow.block(raised.exception)
+        attempt = workflow.board["attempts"][0]
+        log = attempt["checks"][0]["log"]
+        self.assertEqual(attempt["checks"][0]["status"], "error")
+        self.assertIn("Runner error", (workflow.run_dir / log).read_text(encoding="utf-8"))
+        self.assertIn(f"[log]({log})", (workflow.run_dir / "run-summary.md").read_text(encoding="utf-8"))
+        self.assertFalse((workflow.run_dir / "repair-1.json").exists())
+        self.assertFalse((workflow.run_dir / "review-1.json").exists())
+
+    def test_review_findings_can_still_trigger_a_repair(self):
+        class ReviewRepairModel(ScriptedModel):
+            def complete(self, role, payload):
+                data = json.loads(payload)
+                if role.startswith("You are CHECKER") and "# Ticket implemented" in data["candidate_files"]["numbers_tool.py"]:
+                    return json.dumps({"summary": "Remove a misleading comment", "verdict": "changes_requested",
+                                       "findings": [{"location": "numbers_tool.py", "quote": "# Ticket implemented",
+                                                     "problem": "The comment describes the workflow instead of the code"}]})
+                if role.startswith("You are the repair"):
+                    self.received_verdict = data["review"]["verdict"]
+                    return json.dumps({"summary": "Explain the helper", "edits": [{"op": "replace", "path": "numbers_tool.py",
+                                       "old": "# Ticket implemented", "text": "# Integer operations"}]})
+                return super().complete(role, payload)
+
+        model = ReviewRepairModel(first_candidate_passes=True)
+        workflow = self.workflow("review-repaired", model, repairs=1)
+        workflow.execute()
+        self.assertEqual(model.received_verdict, "changes_requested")
+        self.assertEqual(workflow.board["status"], "ready_for_human_review")
+        self.assertEqual([attempt["verdict"] for attempt in workflow.board["attempts"]], ["changes_requested", "pass"])
+
+    def test_repair_can_report_an_external_blocker_without_further_calls(self):
+        class ExternalCheckModel(ScriptedModel):
+            repairs = 0
+
+            def complete(self, role, payload):
+                if role.startswith("You are the repair"):
+                    self.repairs += 1
+                    return json.dumps({"blocked": "The external test fixture uses obsolete values."})
+                return super().complete(role, payload)
+
+        model = ExternalCheckModel()
+        workflow = self.workflow("external-blocker", model, repairs=3)
+        with self.assertRaisesRegex(Blocked, "external test fixture") as raised:
+            workflow.execute()
+        workflow.block(raised.exception)
+        self.assertEqual(workflow.board["status"], "blocked")
+        self.assertEqual(model.repairs, 1)
+        self.assertFalse((workflow.run_dir / "candidate.bundle").exists())
+
+    def test_failed_log_excerpt_keeps_the_first_and_last_diagnostics(self):
+        logfile = self.root / "check.log"
+        logfile.write_text("First error\n" + "x" * 5000 + "\nLast error", encoding="utf-8")
+        excerpt = log_excerpt(logfile, include_start=True)
+        self.assertTrue(excerpt.startswith("First error"))
+        self.assertTrue(excerpt.endswith("Last error"))
+        self.assertLessEqual(len(excerpt), 3000)
 
     def test_saved_plan_pins_job_and_base(self):
         planner = self.workflow("plan", ScriptedModel(True))
@@ -188,6 +261,115 @@ class WorkflowTests(unittest.TestCase):
         write_json(request, {"checks": [{"name": "Other", "argv": ["python"]}]})
         with self.assertRaisesRegex(Blocked, "approved project profile or checks"):
             load_job(request, None, ticket_markdown=issue, project_profile=profile)
+
+    def test_failed_parallel_ticket_preserves_other_work_and_reuses_it_on_retry(self):
+        class ParallelModel(ScriptedModel):
+            def __init__(self, fail):
+                super().__init__(first_candidate_passes=True)
+                self.fail = fail
+                self.work = []
+
+            def complete(self, role, payload):
+                data = json.loads(payload)
+                if role.startswith("You are CHIEF"):
+                    return json.dumps({"tasks": [ticket("first", "numbers_tool.py"), ticket("second", "text_tool.py"),
+                                                ticket("notes", "README.md", ["second"]),
+                                                ticket("followup", "notes.txt", ["first"])]})
+                if "ticket" in data:
+                    task_id = data["ticket"]["id"]
+                    self.work.append(task_id)
+                    if self.fail and task_id == "first":
+                        raise Blocked("Simulated unavailable provider")
+                    if task_id in {"notes", "followup"}:
+                        path = data["ticket"]["write"][0]
+                        return json.dumps({"summary": "Write notes", "edits": [
+                            {"op": "create", "path": path, "text": "Follow-up notes\n"}]})
+                return super().complete(role, payload)
+
+        first_model = ParallelModel(fail=True)
+        initial = self.workflow("partial", first_model)
+        initial.job["write_paths"] += ["README.md", "notes.txt"]
+        with self.assertRaisesRegex(Blocked, "first, followup") as raised:
+            initial.execute()
+        initial.block(raised.exception)
+        self.assertCountEqual(first_model.work, ["first", "second", "notes"])
+        self.assertEqual(initial.board["tickets"]["second"]["state"], "review")
+        self.assertEqual(initial.board["tickets"]["notes"]["state"], "review")
+        self.assertIn("Waiting for first", initial.board["tickets"]["followup"]["error"])
+        self.assertFalse((initial.run_dir / "candidate.bundle").exists())
+        self.assertIn("Simulated unavailable provider", (initial.run_dir / "run-summary.md").read_text(encoding="utf-8"))
+
+        second_model = ParallelModel(fail=False)
+        retried = self.workflow("retry", second_model)
+        retried.job["write_paths"] += ["README.md", "notes.txt"]
+        retried.execute(resume=initial.run_dir)
+        self.assertCountEqual(second_model.work, ["first", "followup"])
+        self.assertTrue(retried.board["tickets"]["second"]["reused_draft"])
+        self.assertTrue(retried.board["tickets"]["notes"]["reused_draft"])
+        self.assertIn("reused draft", (retried.run_dir / "run-summary.md").read_text(encoding="utf-8"))
+        self.assertEqual(retried.board["status"], "ready_for_human_review")
+        self.assertEqual(read_json(initial.run_dir / "board.json")["status"], "blocked")
+
+    def test_resume_checks_saved_response_fingerprint(self):
+        initial = self.workflow("initial", ScriptedModel(first_candidate_passes=True))
+        initial.execute()
+        path = initial.run_dir / "work-first.json"
+        changed = read_json(path)
+        changed["summary"] = "Modified after validation"
+        write_json(path, changed)
+        retry = self.workflow("retry", ScriptedModel(first_candidate_passes=True))
+        retry.execute(resume=initial.run_dir)
+        self.assertFalse(retry.board["tickets"]["first"]["reused_draft"])
+        self.assertTrue(retry.board["tickets"]["second"]["reused_draft"])
+
+    def test_roles_choose_models_and_resume_rechecks_changed_assignments(self):
+        class RoutedModel(ScriptedModel):
+            def complete(self, role, payload, *, model=None):
+                return Completion(super().complete(role, payload), model)
+
+        roles = {"chief": "gpt-6-luna", "feature-dev": "mai-code-2-flash", "checker": "claude-haiku-5.5"}
+        model = RoutedModel(first_candidate_passes=True)
+        run = self.workflow("routed", model, role_models=roles)
+        run.execute()
+        for name, expected in {"intake-1": "gpt-6-luna", "work-first": "mai-code-2-flash",
+                               "review-1": "claude-haiku-5.5"}.items():
+            evidence = read_json(run.run_dir / f"model-{name}-1.json")
+            self.assertEqual(evidence["requested_model"], expected)
+            self.assertEqual(evidence["reported_model"], expected)
+        retry = self.workflow("rerouted", model, role_models={**roles, "feature-dev": "gpt-6-luna"})
+        retry.execute(resume=run.run_dir)
+        self.assertFalse(retry.board["tickets"]["first"]["reused_draft"])
+        new_evidence = read_json(retry.run_dir / "model-work-first-1.json")
+        self.assertEqual(new_evidence["reported_model"], "gpt-6-luna")
+
+    def test_truncated_specialist_reply_is_retried_with_compact_edit_guidance(self):
+        class TruncatingModel(ScriptedModel):
+            def complete(self, role, payload):
+                data = json.loads(payload)
+                if data.get("ticket", {}).get("id") == "first":
+                    if "retry_instruction" not in data:
+                        raise TruncatedReply('{"summary":')
+                    if "small unique replacement anchors" not in data["retry_instruction"]:
+                        raise AssertionError("Missing retry guidance")
+                return super().complete(role, payload)
+
+        workflow = self.workflow("compact", TruncatingModel(first_candidate_passes=True))
+        workflow.execute()
+        self.assertEqual((workflow.run_dir / "invalid-work-first-1.txt").read_text(encoding="utf-8"), '{"summary":')
+        self.assertEqual(workflow.board["status"], "ready_for_human_review")
+
+    def test_source_cleanliness_uses_the_checkout_line_ending_rules(self):
+        git(self.repo, "rm", ".gitattributes")
+        git(self.repo, "-c", "user.name=SDLC Test", "-c", "user.email=test@localhost", "commit", "-m", "Remove attributes")
+        git(self.repo, "config", "core.autocrlf", "true")
+        source = self.repo / "numbers_tool.py"
+        lf = source.read_text(encoding="utf-8").encode("utf-8")
+        source.write_bytes(lf.replace(b"\n", b"\r\n"))
+        self.assertTrue(git(self.repo, "status", "--porcelain"))
+        self.workflow("line-endings").execute(plan_only=True)
+        source.write_bytes(lf + b"# real change\n")
+        with self.assertRaisesRegex(Blocked, "uncommitted changes"):
+            self.workflow("dirty").execute(plan_only=True)
 
 
 if __name__ == "__main__":

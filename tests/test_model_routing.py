@@ -1,0 +1,67 @@
+import json
+import unittest
+from subprocess import CompletedProcess
+from unittest.mock import patch
+
+from sdlc_team.common import Blocked
+from sdlc_team.providers import Completion, CopilotModel, copilot_catalog, copilot_completion
+
+
+def event(event_type, **data):
+    return json.dumps({"type": event_type, "data": data})
+
+
+class CopilotCatalogTests(unittest.TestCase):
+    def test_grouped_catalog_filters_auto_and_restricted_or_custom_models(self):
+        data = {"configOptions": [{"id": "model", "options": [{"group": "recommendations", "options": [
+            {"value": "auto", "name": "Auto"},
+            {"value": "beta-model", "name": "Beta"},
+            {"value": "mai-code-2", "name": "MAI Code 2", "_meta": {"copilotEnablement": "enabled"}},
+            {"value": "blocked-model", "name": "Blocked", "_meta": {"copilotEnablement": "disabled"}},
+            {"value": "local/model", "name": "Custom"},
+        ]}, {"group": "all", "options": [{"value": "beta-model", "name": "Beta"}]}]}]}
+        self.assertEqual(list(copilot_catalog(data).items()), [("beta-model", "Beta"), ("mai-code-2", "MAI Code 2")])
+
+    def test_catalog_supports_cli_legacy_model_list(self):
+        data = {"models": {"availableModels": [{"modelId": "gemini-4-neon", "name": "Gemini 4 Neon"}]}}
+        self.assertEqual(copilot_catalog(data), {"gemini-4-neon": "Gemini 4 Neon"})
+
+
+class CopilotModelEvidenceTests(unittest.TestCase):
+    def test_returns_final_answer_and_the_completed_model(self):
+        output = "\n".join([
+            event("session.start", selectedModel="auto"),
+            event("assistant.message", phase="commentary", content="I will investigate."),
+            event("assistant.message", phase="final_answer", content="{}", model="gpt-6-luna"),
+            event("model.call_final_result", model="gpt-6-luna", isByok=False),
+        ])
+        self.assertEqual(copilot_completion(output, "auto"), Completion("{}", "gpt-6-luna"))
+        self.assertEqual(copilot_completion(output, "gpt-6-luna"), Completion("{}", "gpt-6-luna"))
+
+    def test_pinned_model_refuses_a_different_reported_model(self):
+        output = "\n".join([
+            event("assistant.message", phase="final_answer", content="{}", model="mai-code-2-flash"),
+            event("model.call_final_result", model="gpt-6-luna", isByok=False),
+        ])
+        with self.assertRaisesRegex(Blocked, "requested 'mai-code-2-flash', but reported 'gpt-6-luna'"):
+            copilot_completion(output, "mai-code-2-flash")
+
+    def test_subscription_mode_rejects_byok(self):
+        with self.assertRaisesRegex(Blocked, "custom provider"):
+            copilot_completion(event("model.call_final_result", model="local/qwen", isByok=True), "auto")
+
+    def test_unavailable_model_reports_the_cli_error(self):
+        model = CopilotModel.__new__(CopilotModel)
+        model.model = "auto"
+        model.command = ["copilot"]
+        model.cwd = model.env = None
+        model.timeout = 5
+        output = "\n".join([
+            event("session.error", message='Model "claude-haiku-5.5" is not available.'),
+            event("session.shutdown", other="Raw telemetry"),
+        ])
+        with patch("sdlc_team.providers.subprocess.run", return_value=CompletedProcess([], 1, output, "")) as run:
+            with self.assertRaises(Blocked) as error:
+                model.complete("Review", "{}", model="claude-haiku-5.5")
+        self.assertEqual(str(error.exception), 'Copilot CLI exited 1. Model "claude-haiku-5.5" is not available.')
+        self.assertEqual(run.call_args.args[0], ["copilot", "--model=claude-haiku-5.5"])

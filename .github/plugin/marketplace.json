@@ -5,7 +5,7 @@
     {
       "name": "sdlc-team",
       "description": "Start from a ticket in chat and prepare a tested change for human review",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "source": "./"
     }
   ]

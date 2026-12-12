@@ -21,9 +21,10 @@ def plan_tasks(response, snapshot, authorized, documents=()):
     ancestors = {}
     for task in tasks:
         fields(task, ("id", "role", "title", "acceptance", "depends_on", "read", "write"))
-        ticket = string(task["id"], 24)
-        if not re.fullmatch(r"[a-z][a-z0-9-]*", ticket) or ticket in prior:
-            raise Blocked(f"Invalid or duplicate ticket ID {ticket!r}")
+        ticket = task["id"]
+        if not isinstance(ticket, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,23}", ticket) or ticket in prior:
+            raise Blocked(f"Ticket ID {str(ticket)[:60]!r} must be unique and use 1–24 lowercase letters, digits, "
+                          "or hyphens, starting with a letter")
         if string(task["role"]) not in WORKERS:
             raise Blocked(f"Invalid specialist for {ticket}")
         string(task["title"], 120)

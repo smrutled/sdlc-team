@@ -9,6 +9,7 @@ from .common import Blocked, read_json
 from .job import load_job
 from .providers import CopilotModel, LocalModel
 from .repository import git
+from .settings import DEFAULT_SETTINGS, apply_settings
 from .workflow import Workflow, export_agents
 
 
@@ -16,7 +17,8 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Plan, implement, review, and verify a local Git change")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="Start a new isolated run")
-    run.add_argument("--repo", type=Path, required=True, help="Clean local checkout at the intended base commit")
+    run.add_argument("--repo", type=Path, help="Clean local checkout at the intended base commit")
+    run.add_argument("--settings", type=Path, help="Local defaults saved by the setup wizard")
     run.add_argument("--job", type=Path, help="JSON goal and acceptance criteria. Optional if the ticket includes criteria")
     issue = run.add_mutually_exclusive_group()
     issue.add_argument("--ticket-json", type=Path, help="Saved ticket or equivalent MCP result")
@@ -24,18 +26,26 @@ def parse_args():
     run.add_argument("--project-profile", type=Path, help="Reusable approved project checks and file scope")
     run.add_argument("--document", type=Path, action="append", default=[], help="Supporting Markdown or text file")
     run.add_argument("--runs", type=Path, default=Path(".sdlc-runs"), help="Directory outside the target checkout")
-    run.add_argument("--provider", choices=("local", "copilot"), required=True)
+    run.add_argument("--provider", choices=("local", "copilot"))
     run.add_argument("--endpoint", help="Local OpenAI-compatible API base URL (include /v1)")
     run.add_argument("--model", help="Local server model ID or a Copilot subscription model ID (default: auto)")
+    run.add_argument("--role-model", action="append", default=[], metavar="ROLE=MODEL",
+                     help="Override the model for a role (repeatable)")
     run.add_argument("--reasoning-effort", help="Optional local provider reasoning_effort value")
+    run.add_argument("--max-output-tokens", type=int, help="Local provider output budget (default: 8000)")
     run.add_argument("--model-timeout", type=int, default=180)
-    run.add_argument("--copilot-exe", default="copilot", help="Copilot executable or absolute path to it")
+    run.add_argument("--copilot-exe", help="Copilot executable or absolute path to it (default: copilot)")
     run.add_argument("--copilot-home", help="Dedicated Copilot settings directory for scheduled runs")
     run.add_argument("--workers", type=int, default=2, help="Maximum concurrent specialist requests (1–8)")
     run.add_argument("--repairs", type=int, default=1, help="Maximum verification repair attempts (0–3)")
     mode = run.add_mutually_exclusive_group()
     mode.add_argument("--plan-only", action="store_true", help="Write a task board without applying edits")
     mode.add_argument("--use-plan", type=Path, help="Execute a previously generated plan pinned to this job and HEAD")
+    mode.add_argument("--resume", type=Path, help="Retry a run in a new directory, reusing matching validated worker drafts")
+    setup = commands.add_parser("setup", help="Walk through provider setup and an optional first demo")
+    setup.add_argument("--settings", type=Path, default=DEFAULT_SETTINGS, help="File for local defaults")
+    chat = commands.add_parser("chat", help="Open Copilot CLI with the SDLC Team intake agent")
+    chat.add_argument("--settings", type=Path, default=DEFAULT_SETTINGS, help="Saved executable path for Copilot CLI")
     status = commands.add_parser("status", help="Print a run's board as JSON")
     status.add_argument("run_dir", type=Path)
     agents = commands.add_parser("export-agents", help="Write native Copilot custom agent profiles")
@@ -57,6 +67,14 @@ def main():
     args = parse_args()
     workflow = None
     try:
+        if args.command == "setup":
+            from .setup_wizard import setup_wizard
+
+            return setup_wizard(args.settings)
+        if args.command == "chat":
+            from .setup_wizard import start_chat
+
+            return start_chat(args.settings)
         if args.command == "status":
             print(json.dumps(read_json(args.run_dir / "board.json"), indent=2, ensure_ascii=True))
             return 0
@@ -68,15 +86,19 @@ def main():
 
             mcp_command(args)
             return 0
+        apply_settings(args)
         if not 1 <= args.workers <= 8 or not 0 <= args.repairs <= 3 or not 1 <= args.model_timeout <= 3600:
             raise Blocked("Use 1–8 workers, 0–3 repairs, and a model timeout of 1–3600 seconds")
-        if args.provider == "copilot" and (args.endpoint or args.reasoning_effort):
-            raise Blocked("Endpoint and reasoning effort are local-provider options")
+        if args.provider == "copilot" and (args.endpoint or args.reasoning_effort or args.max_output_tokens is not None):
+            raise Blocked("Endpoint, reasoning effort, and output-token budget are local-provider options")
+        if args.max_output_tokens is not None and not 256 <= args.max_output_tokens <= 32768:
+            raise Blocked("The local output-token budget must be between 256 and 32768")
         if not args.job and not args.ticket_md and not args.ticket_json:
             raise Blocked("Provide a job JSON file or a ticket")
         job = load_job(args.job, args.ticket_json, ticket_markdown=args.ticket_md, project_profile=args.project_profile,
                        attachments=args.document)
-        repo = Path(git(args.repo.resolve(), "rev-parse", "--show-toplevel").decode("utf-8").strip()).resolve()
+        repo = Path(git(args.repo.resolve(), "rev-parse", "--show-toplevel", checkout_settings=True)
+                    .decode("utf-8").strip()).resolve()
         root = args.runs.resolve()
         if root.is_relative_to(repo):
             raise Blocked("Place --runs outside the target repository")
@@ -84,11 +106,12 @@ def main():
         run_dir = root / run_id
         run_dir.mkdir(parents=True)
         print(f"Run directory: {run_dir}", flush=True)
-        workflow = Workflow(repo, run_dir, job, args.workers, args.repairs, args.provider, args.model or "auto")
+        workflow = Workflow(repo, run_dir, job, args.workers, args.repairs, args.provider, args.model or "auto",
+                            role_models=args.role_models)
         workflow.provider = LocalModel(args) if args.provider == "local" else CopilotModel(args, run_dir)
-        workflow.execute(args.plan_only, args.use_plan)
+        workflow.execute(args.plan_only, args.use_plan, resume=args.resume)
         return 0
-    except (Blocked, OSError, UnicodeError, KeyboardInterrupt) as error:
+    except (Blocked, OSError, UnicodeError, EOFError, KeyboardInterrupt) as error:
         message = str(error) or "Run interrupted"
         if workflow:
             workflow.block(message)

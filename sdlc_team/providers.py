@@ -3,12 +3,30 @@ import os
 import re
 import shutil
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Timer
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, OpenerDirector, ProxyHandler, HTTPHandler, HTTPSHandler
 
 from .common import Blocked, write_json
+
+
+COPILOT_MODEL_ID = re.compile(r"[a-zA-Z0-9._-]{1,180}")
+
+
+@dataclass(frozen=True)
+class Completion:
+    text: str
+    model: str | None
+
+
+class TruncatedReply(Blocked):
+    def __init__(self, content):
+        super().__init__("The model reached its output limit before finishing the JSON response")
+        self.content = content if isinstance(content, str) else ""
 
 
 def json_reply(raw):
@@ -20,94 +38,237 @@ def json_reply(raw):
     return result
 
 
+def local_base_url(url):
+    endpoint = urlsplit(url)
+    if (endpoint.scheme not in {"http", "https"} or not endpoint.hostname or endpoint.username is not None
+            or endpoint.query or endpoint.fragment):
+        raise Blocked("Enter an HTTP(S) model URL without credentials, a query, or a fragment")
+    return url.rstrip("/")
+
+
+def local_json(url, timeout, body=None):
+    headers = {"Accept": "application/json"}
+    token = os.getenv("SDLC_LOCAL_API_KEY")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        body = json.dumps(body).encode("utf-8")
+    request = Request(url, data=body, headers=headers)
+    # Send requests only to the configured endpoint, without redirects or OS proxies.
+    opener = OpenerDirector()
+    for handler in (ProxyHandler({}), HTTPHandler(), HTTPSHandler()):
+        opener.add_handler(handler)
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            if response.status != 200:
+                raise Blocked(f"Local model returned HTTP {response.status}")
+            raw = response.read(2_000_001)
+            if len(raw) > 2_000_000:
+                raise Blocked("Local model response exceeded 2 MB")
+            return json.loads(raw)
+    except HTTPError as error:
+        raise Blocked(f"Local model returned HTTP {error.code}") from error
+    except (URLError, OSError, ValueError) as error:
+        raise Blocked(f"Local model request failed at {url}: {error}") from error
+
+
+def local_model_ids(endpoint):
+    response = local_json(local_base_url(endpoint) + "/models", timeout=8)
+    records = response.get("data") if isinstance(response, dict) else None
+    if not isinstance(records, list):
+        raise Blocked("The server did not return a model list")
+    ids = (item.get("id") for item in records if isinstance(item, dict))
+    return list(dict.fromkeys(model for model in ids if isinstance(model, str) and model.strip()))
+
+
 class LocalModel:
     def __init__(self, args):
         if not args.model or not args.endpoint:
             raise Blocked("The local provider requires --model and --endpoint")
-        endpoint = urlsplit(args.endpoint)
-        if endpoint.scheme not in {"http", "https"} or not endpoint.hostname or endpoint.username or endpoint.query or endpoint.fragment:
-            raise Blocked("Expected an HTTP(S) endpoint URL without user info, query or fragment")
-        self.url = args.endpoint.rstrip("/") + "/chat/completions"
+        self.url = local_base_url(args.endpoint) + "/chat/completions"
         self.model = args.model
         self.timeout = args.model_timeout
         self.reasoning = args.reasoning_effort
-        self.token = os.getenv("SDLC_LOCAL_API_KEY")
+        self.max_output_tokens = args.max_output_tokens or 8000
 
-    def complete(self, role, payload):
+    def complete(self, role, payload, *, model=None):
         body = {
-            "model": self.model,
+            "model": model or self.model,
             "messages": [{"role": "system", "content": role}, {"role": "user", "content": payload}],
             "response_format": {"type": "json_object"},
-            "max_tokens": 8000,
+            "max_tokens": self.max_output_tokens,
             "temperature": 0.2,
         }
         if self.reasoning:
             body["reasoning_effort"] = self.reasoning
-        headers = {"Content-Type": "application/json"}
-        if self.token:
-            headers["Authorization"] = f"Bearer {self.token}"
-        request = Request(self.url, json.dumps(body).encode("utf-8"), headers=headers)
-        # Send requests only to the configured endpoint, without redirects or OS proxies.
-        opener = OpenerDirector()
-        for handler in (ProxyHandler({}), HTTPHandler(), HTTPSHandler()):
-            opener.add_handler(handler)
+        data = local_json(self.url, self.timeout, body)
         try:
-            with opener.open(request, timeout=self.timeout) as response:
-                if response.status != 200:
-                    raise Blocked(f"Local model returned HTTP {response.status}")
-                raw = response.read(2_000_001)
-                if len(raw) > 2_000_000:
-                    raise Blocked("Local model response exceeded 2 MB")
-                data = json.loads(raw)
             choice = data["choices"][0]
             content = choice["message"]["content"]
+            if choice.get("finish_reason") == "length":
+                raise TruncatedReply(content)
             if choice.get("finish_reason") != "stop" or not isinstance(content, str) or not content.strip():
-                raise Blocked("Local model did not finish with a complete text response")
-            return content
-        except HTTPError as error:
-            raise Blocked(f"Local model returned HTTP {error.code}") from error
-        except (URLError, OSError, ValueError, KeyError, IndexError, TypeError) as error:
-            raise Blocked(f"Local model request failed at {self.url}: {error}") from error
+                reason = choice.get("finish_reason")
+                raise Blocked(f"Local model did not return complete text (finish reason: {reason!r})")
+            reported = data.get("model")
+            return Completion(content, reported if isinstance(reported, str) else None)
+        except (KeyError, IndexError, TypeError) as error:
+            raise Blocked(f"Local model returned an invalid completion from {self.url}") from error
+
+
+def validate_copilot_model(model):
+    if not COPILOT_MODEL_ID.fullmatch(model):
+        raise Blocked(f"Use a Copilot subscription model ID from /model. Invalid ID: {model!r}")
+
+
+def copilot_subscription_env(directory):
+    config = directory / "empty-providers.json"
+    write_json(config, {"providers": [], "models": []})
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("COPILOT_PROVIDER") and key not in {
+               "COPILOT_MODEL", "COPILOT_OFFLINE", "COPILOT_SKILLS_DIRS",
+               "COPILOT_CUSTOM_INSTRUCTIONS_DIRS", "COPILOT_PLAN_THEN_AUTOPILOT",
+           }}
+    env.update(COPILOT_PROVIDERS_CONFIG=str(config), COPILOT_ALLOW_ALL="false",
+               COPILOT_ASSISTED_APPROVAL="false", COPILOT_AUTO_UPDATE="false")
+    return env
+
+
+def acp_request(process, request_id, method, params):
+    request = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
+    process.stdin.write(json.dumps(request) + "\n")
+    process.stdin.flush()
+    for line in process.stdout:
+        try:
+            reply = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(reply, dict) and reply.get("id") == request_id and "method" not in reply:
+            if isinstance(reply.get("result"), dict):
+                return reply["result"]
+            raise Blocked("Copilot CLI rejected model discovery. Check its sign-in and access with /model.")
+    raise Blocked("Copilot CLI closed or timed out while listing models. Check its sign-in and access with /model.")
+
+
+def copilot_catalog(result):
+    records = (result.get("models") or {}).get("availableModels") or []
+    id_field = "modelId"
+    for option in result.get("configOptions") or []:
+        if option.get("category") == "model" or option.get("id") == "model":
+            records = [item for entry in option.get("options", []) for item in entry.get("options", [entry])]
+            id_field = "value"
+            break
+
+    models = {}
+    for entry in records:
+        model = entry.get(id_field)
+        meta = entry.get("_meta") or {}
+        if (not isinstance(model, str) or model == "auto" or not COPILOT_MODEL_ID.fullmatch(model)
+                or meta.get("copilotEnablement", "enabled") != "enabled"):
+            continue
+        name = entry.get("name")
+        models.setdefault(model, name if isinstance(name, str) and name.isprintable() else model)
+    return dict(sorted(models.items(), key=lambda pair: (pair[1].casefold(), pair[0])))
+
+
+def copilot_models(executable):
+    # Open an empty ACP session for its catalog. No model prompt is sent.
+    with TemporaryDirectory(prefix="sdlc-copilot-catalog-") as temp:
+        directory = Path(temp)
+        env = copilot_subscription_env(directory)
+        env["COPILOT_ALLOW_PROCESS_SPAWN"] = "false"
+        command = [executable, "--acp", "--model=auto", "--no-auto-update", "--no-custom-instructions",
+                   "--disable-builtin-mcps", "--disable-mcp-server=computer-use", "--sync-session=off"]
+        try:
+            with subprocess.Popen(command, cwd=directory, env=env, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8",
+                                  errors="replace") as process:
+                deadline = Timer(12, process.kill)
+                deadline.start()
+                try:
+                    acp_request(process, 1, "initialize", {"protocolVersion": 1, "clientCapabilities": {}})
+                    result = acp_request(process, 2, "session/new", {"cwd": str(directory), "mcpServers": []})
+                finally:
+                    deadline.cancel()
+                    process.kill()
+                    deadline.join()
+        except OSError as error:
+            raise Blocked("Could not query the Copilot CLI model list. Check its installation and sign-in.") from error
+    try:
+        return copilot_catalog(result)
+    except (AttributeError, TypeError) as error:
+        raise Blocked("Copilot CLI returned an unexpected model list. Check for a CLI update or use /model.") from error
+
+
+def copilot_events(output):
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        data = event.get("data") if isinstance(event, dict) else None
+        if isinstance(data, dict):
+            yield event.get("type"), data
+
+
+def copilot_completion(output, requested):
+    answer = None
+    completed_model = None
+    for event_type, data in copilot_events(output):
+        if event_type == "model.call_final_result":
+            if data.get("isByok") is True:
+                raise Blocked("Copilot reported a custom provider in subscription mode")
+            if isinstance(data.get("model"), str):
+                completed_model = data["model"]
+        if (event_type == "assistant.message" and data.get("phase") in {None, "final_answer"}
+                and not data.get("toolRequests") and isinstance(data.get("content"), str)):
+            answer = data
+    if answer is None:
+        raise Blocked("Copilot CLI did not return a final answer event")
+    reported = completed_model or answer.get("model")
+    if requested != "auto" and reported != requested:
+        raise Blocked(f"Copilot requested {requested!r}, but reported {reported!r}. Check model access with /model")
+    return Completion(answer["content"], reported if isinstance(reported, str) else None)
 
 
 class CopilotModel:
     def __init__(self, args, run_dir):
-        executable = shutil.which(args.copilot_exe)
-        if not executable or (os.name == "nt" and Path(executable).suffix.lower() != ".exe"):
+        executable = find_copilot(args.copilot_exe)
+        if not executable:
             raise Blocked("Copilot CLI executable not found. Set --copilot-exe to its full path")
-        if args.model and ("/" in args.model or not re.fullmatch(r"[a-zA-Z0-9._-]+", args.model)):
-            raise Blocked("Use a Copilot subscription model ID from /model, or omit --model")
+        self.model = args.model or "auto"
+        validate_copilot_model(self.model)
         self.cwd = run_dir / "copilot"
         self.cwd.mkdir()
-        config = self.cwd / "empty-providers.json"
-        write_json(config, {"providers": [], "models": []})
-        self.env = {key: value for key, value in os.environ.items()
-                    if not key.startswith("COPILOT_PROVIDER") and key not in {
-                        "COPILOT_MODEL", "COPILOT_OFFLINE", "COPILOT_SKILLS_DIRS",
-                        "COPILOT_CUSTOM_INSTRUCTIONS_DIRS", "COPILOT_PLAN_THEN_AUTOPILOT",
-                    }}
-        self.env.update(COPILOT_PROVIDERS_CONFIG=str(config), COPILOT_ALLOW_ALL="false",
-                        COPILOT_ASSISTED_APPROVAL="false", COPILOT_AUTO_UPDATE="false")
+        self.env = copilot_subscription_env(self.cwd)
         if args.copilot_home:
             self.env["COPILOT_HOME"] = str(Path(args.copilot_home).resolve())
         self.timeout = args.model_timeout
-        self.command = [str(Path(executable).resolve()), "--silent", "--no-color", "--no-auto-update",
+        self.command = [str(Path(executable).resolve()), "--silent", "--output-format=json", "--no-color", "--no-auto-update",
                         "--no-ask-user", "--no-custom-instructions", "--disable-builtin-mcps",
                         "--disable-mcp-server=computer-use", "--available-tools=glob", "--deny-tool=read",
                         "--deny-tool=write", "--deny-tool=shell", "--deny-tool=url", "--deny-tool=memory",
                         "--sync-session=off"]
-        # Explicit model selection also prevents a saved custom model becoming the default.
-        self.command += [f"--model={args.model or 'auto'}"]
-
-    def complete(self, role, payload):
+    def complete(self, role, payload, *, model=None):
+        requested = model or self.model
+        validate_copilot_model(requested)
         # Use stdin to avoid the Windows command-line length limit. Neutralize @-mentions in data.
         prompt = role + "\n\nInput (JSON data):\n" + payload.replace("@", r"\u0040")
         try:
-            result = subprocess.run(self.command, cwd=self.cwd, env=self.env, input=prompt, encoding="utf-8",
+            result = subprocess.run([*self.command, f"--model={requested}"], cwd=self.cwd, env=self.env, input=prompt, encoding="utf-8",
                                     errors="replace", capture_output=True, timeout=self.timeout, check=False)
         except (OSError, subprocess.TimeoutExpired) as error:
             raise Blocked(f"Copilot CLI could not complete the request: {error}") from error
         if result.returncode:
-            detail = (result.stderr.strip() or result.stdout.strip())[-1800:]
-            raise Blocked(f"Copilot CLI exited {result.returncode}. {detail}")
-        return result.stdout
+            messages = [data["message"] for event_type, data in copilot_events(result.stdout)
+                        if event_type == "session.error" and isinstance(data.get("message"), str)]
+            detail = (messages[-1] if messages else result.stderr.strip())[-1800:]
+            raise Blocked(f"Copilot CLI exited {result.returncode}. {detail}".rstrip())
+        return copilot_completion(result.stdout, requested)
+
+
+def find_copilot(command="copilot"):
+    executable = shutil.which(command)
+    if executable and (os.name != "nt" or Path(executable).suffix.lower() == ".exe"):
+        return str(Path(executable).resolve())

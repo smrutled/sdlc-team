@@ -59,9 +59,8 @@ def read_issue_markdown(path):
 def load_job(config_path, ticket_path, *, ticket_markdown=None, project_profile=None, attachments=()):
     job = read_json(config_path) if config_path else {}
     fields(job, (), JOB_FIELDS)
-    profile = read_json(project_profile) if project_profile else {}
+    profile = read_project_profile(project_profile) if project_profile else {}
     if project_profile:
-        fields(profile, ("checks",), ("documents", "focus", "write_paths", "target_branch"))
         if "checks" in job:
             raise Blocked("Use the approved project profile or checks in the job file")
         job["checks"] = profile["checks"]
@@ -124,7 +123,17 @@ def load_job(config_path, ticket_path, *, ticket_markdown=None, project_profile=
         raise Blocked("Supporting documents exceed 60,000 characters combined")
     job["documents"] = documents
 
-    check_config = job.get("checks")
+    validate_checks(job.get("checks"))
+    return job
+
+
+def read_project_profile(path):
+    profile = read_json(path)
+    fields(profile, ("checks",), ("documents", "focus", "write_paths", "target_branch"))
+    return profile
+
+
+def validate_checks(check_config):
     if not isinstance(check_config, list) or not 1 <= len(check_config) <= 12:
         raise Blocked("Provide one to twelve approved checks in the job or via --project-profile")
     names = set()
@@ -137,4 +146,3 @@ def load_job(config_path, ticket_path, *, ticket_markdown=None, project_profile=
         timeout = check.setdefault("timeout", 300)
         if type(timeout) is not int or not 1 <= timeout <= 3600:
             raise Blocked("Check timeout must be between 1 and 3600 seconds")
-    return job

@@ -1,18 +1,22 @@
 @echo off
 setlocal
 cd /d "%~dp0" || exit /b 1
-set "SDLC_TEAM_HOME=%CD%"
-if defined COPILOT_EXE goto start_chat
-where.exe copilot.exe >nul 2>nul
-if errorlevel 1 (
-    echo GitHub Copilot CLI is required for this shortcut.
-    echo Open this folder in VS Code or the GitHub Copilot app to start from chat.
-    echo See README.md for setup.
-    pause
-    exit /b 1
-)
-set "COPILOT_EXE=copilot.exe"
+py -3 -c "import sys; sys.exit(min(sys.version_info[:2], (3, 12)) != (3, 12))" >nul 2>&1
+if not errorlevel 1 goto use_launcher
+python -c "import sys; sys.exit(min(sys.version_info[:2], (3, 12)) != (3, 12))" >nul 2>&1
+if not errorlevel 1 goto use_python
+echo Run Setup SDLC Team.cmd first.
+pause
+exit /b 2
 
-:start_chat
-"%COPILOT_EXE%" --plugin-dir "%SDLC_TEAM_HOME%" --agent "sdlc-team:sdlc-intake"
-if errorlevel 1 pause
+:use_launcher
+py -3 -m sdlc_team chat %*
+goto finish
+
+:use_python
+python -m sdlc_team chat %*
+
+:finish
+set "chat_status=%errorlevel%"
+if not "%chat_status%"=="0" pause
+exit /b %chat_status%
