@@ -4,12 +4,13 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from .common import Blocked, write_json
-from .job import read_project_profile, validate_checks
-from .providers import copilot_models, find_copilot, local_base_url, local_model_ids
-from .repository import git
-from .settings import DEFAULT_SETTINGS, TOOLKIT_ROOT, read_settings
+from .doctor import doctor, inspect_profile
+from .providers import copilot_models, copilot_subscription_env, find_copilot, local_base_url, local_model_ids
+from .repository import project_root
+from .settings import TOOLKIT_ROOT, default_runs, default_settings, read_settings, work_only
 from .toolchain import discovered_tools
 
 
@@ -91,7 +92,7 @@ def configure_copilot(previous):
     executable = find_copilot(previous.get("copilot_exe", "copilot")) or find_copilot()
     if not executable:
         print("\nCopilot CLI is not on PATH. If it is installed, paste its executable path.")
-        print("Install guide: https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli")
+        print("On a managed computer, request GitHub Copilot CLI through IT.")
         while not executable:
             path = prompt("Copilot executable path (Enter to finish setup and install later)")
             if not path:
@@ -192,43 +193,63 @@ def choose_copilot_role_models(executable, previous):
     return {"role_models": models}
 
 
-def configure_project(previous):
-    if not yes("Save a work project folder for future tickets", default="repo" in previous):
+def configure_project(previous, *, quick=False):
+    if not quick and not yes("Save a work project folder for future tickets", default="repo" in previous):
         return {}
     while True:
-        value = prompt("Path to your local project folder", previous.get("repo", ""))
-        if value:
-            path = pasted_path(value)
-            try:
-                root = git(path, "rev-parse", "--show-toplevel", checkout_settings=True).decode("utf-8").strip()
-            except Blocked:
-                pass
-            else:
-                repo = Path(root).resolve()
-                if not TOOLKIT_ROOT.is_relative_to(repo):
-                    break
-                print("Choose a separate product checkout. The toolkit keeps its run files here.")
-                continue
-        print("Pick a folder inside a local Git checkout.")
+        value = prompt("Paste your project folder (or type cancel)", previous.get("repo", ""))
+        if value.casefold() == "cancel" or not value:
+            raise Blocked("Setup cancelled. Your settings were left alone.")
+        try:
+            repo = project_root(pasted_path(value))
+        except (Blocked, OSError, ValueError):
+            print("Pick a folder inside a local Git checkout.")
+            continue
+        if not default_runs().resolve().is_relative_to(repo):
+            break
+        print("Choose a project separate from the run folder.")
     values = {"repo": str(repo)}
+    print(f"Project folder: {repo}")
     default = repo / ".sdlc" / "project.json"
     if previous.get("repo") == str(repo) and "project_profile" in previous:
         default = Path(previous["project_profile"])
     while True:
-        value = prompt("Approved test profile path (Enter to accept the default or skip)",
-                       str(default) if default.is_file() else "")
+        if quick:
+            value = str(default) if default.is_file() else ""
+        else:
+            value = prompt("Approved test profile path (type skip to omit)",
+                           str(default) if default.is_file() else "")
+        if value.casefold() == "skip":
+            value = ""
         if not value:
+            if previous.get("repo") == str(repo) and "project_profile_sha256" in previous:
+                raise Blocked("The saved profile is missing or was skipped. The existing settings were kept.")
             print("The chat agent can ask you which tests are approved when you start a work ticket.")
             return values
         profile = pasted_path(value)
         try:
-            validate_checks(read_project_profile(profile)["checks"])
+            config, fingerprint = inspect_profile(profile)
         except Blocked as error:
-            print(f"Could not use that profile. {error}")
+            if quick or "project_profile_sha256" in previous:
+                raise Blocked("Could not use this test profile. Ask the project owner to check it.") from error
+            print("Could not use that profile. Check the path and format.")
             if yes("Continue without a test profile"):
                 return values
         else:
+            print(f"Test profile: {profile} ({len(config['checks'])} checks)")
+            same_repo = previous.get("repo") == str(repo)
+            prior = previous.get("project_profile_sha256") if same_repo else None
+            if prior != fingerprint or previous.get("project_profile") != str(profile):
+                if prior:
+                    print("The saved test profile has changed.")
+                print("These checks can run programs on your computer. If unsure, ask the project owner.")
+                if not yes("Has the project owner approved this version of the test profile"):
+                    if prior:
+                        raise Blocked("Existing settings kept. Confirm the profile with the project owner.")
+                    print("Only the project folder will be remembered. No checks were approved.")
+                    return values
             values["project_profile"] = str(profile)
+            values["project_profile_sha256"] = fingerprint
             return values
 
 
@@ -262,24 +283,73 @@ def show_next_steps(client, settings_path):
         print("Visual Studio 2026: Run `Start SDLC Team.cmd` (or open Developer PowerShell) to run the Copilot CLI plugin alongside your solution.")
         print("Optional: run `python -m sdlc_team export-agents <solution-repo>\\.github\\agents` to make the specialist agents available inside Visual Studio Copilot Chat.")
     print("\nPaste this into chat:")
-    settings = "with my saved settings" if settings_path == DEFAULT_SETTINGS else f"using `{settings_path}`"
+    settings = "with my saved settings" if settings_path == default_settings() else f"using `{settings_path}`"
     print(f"Use SDLC Team to plan sample ticket DEMO-12 {settings}. Show me the plan first.")
 
 
 def start_chat(settings_path):
     values = read_settings(settings_path) if settings_path.is_file() else {}
+    if work_only() and values.get("provider") == "local":
+        raise Blocked("Work-only mode is on. Choose GitHub Copilot in advanced setup first.")
+    if not shutil.which("git"):
+        raise Blocked("Git was not found. Open Setup SDLC Team and share the FIX code with IT.")
     executable = find_copilot(os.getenv("COPILOT_EXE") or values.get("copilot_exe", "copilot"))
     if not executable:
-        raise Blocked("Copilot CLI was not found. Run setup to select its executable, or start from an editor's chat")
-    return subprocess.run([executable, "--plugin-dir", str(TOOLKIT_ROOT), "--agent", "sdlc-team:sdlc-intake"],
-                          cwd=TOOLKIT_ROOT, env={**os.environ, "SDLC_TEAM_HOME": str(TOOLKIT_ROOT)},
-                          check=False).returncode
+        raise Blocked("[FIX CLI] GitHub Copilot CLI was not found. Ask IT for access or choose the approved path in advanced setup.")
+    print("Opening SDLC Team. Try asking 'Help me get started' or describe a change.", flush=True)
+    with TemporaryDirectory(prefix="sdlc-chat-") as temp:
+        env = copilot_subscription_env(Path(temp))
+        env.update(SDLC_TEAM_HOME=str(TOOLKIT_ROOT), SDLC_TEAM_SETTINGS=str(settings_path.resolve()))
+        return subprocess.run([executable, "--plugin-dir", str(TOOLKIT_ROOT), "--agent", "sdlc-team:sdlc-intake",
+                               "--no-auto-update", "--sync-session=off"], cwd=TOOLKIT_ROOT, env=env,
+                              check=False).returncode
 
 
-def setup_wizard(settings_path):
+def setup_wizard(settings_path, *, advanced=False):
+    if not advanced:
+        status = doctor(settings_path)
+        option = choose("What would you like to do?", [
+            "Finish without changing settings",
+            "Remember my work project for GitHub Copilot",
+            "Advanced setup (sign-in, models and other options)",
+        ])
+        if option == 1:
+            if not status:
+                show_start()
+            return status
+        if option == 2:
+            previous = read_settings(settings_path) if settings_path.is_file() else {}
+            if previous.get("provider") == "local":
+                raise Blocked("This setup uses a development model. Select GitHub Copilot in advanced setup first.")
+            if not shutil.which("git"):
+                raise Blocked("Ask IT to make Git available before selecting a project.")
+            project = configure_project(previous, quick=True)
+            saved = {key: value for key, value in previous.items()
+                     if key not in ("repo", "project_profile", "project_profile_sha256")}
+            if not yes("Remember this project for future chats", default=True):
+                print("Settings left unchanged.")
+                return 0
+            settings_path.parent.mkdir(parents=True, exist_ok=True)
+            write_json(settings_path, {**saved, "provider": "copilot", **project})
+            print("Project saved.")
+            status = doctor(settings_path)
+            if not status:
+                show_start()
+            return status
+    return advanced_setup(settings_path)
+
+
+def show_start():
+    command = "Double-click Start SDLC Team.cmd" if os.name == "nt" else "Run python3 -m sdlc_team chat"
+    print(f"\n{command} and sign in with your work account if asked.")
+    print("Try asking 'Help me get started' or 'Plan a change for my project'.")
+    print("You can review the plan before any build or implementation.")
+
+
+def advanced_setup(settings_path):
     print("\nSDLC Team setup")
     if sys.version_info < (3, 12):
-        raise Blocked("Install Python 3.12 or later and reopen setup. https://www.python.org/downloads/")
+        raise Blocked("[FIX PYTHON] Ask IT for Python 3.12 or later and reopen setup.")
     if not shutil.which("git"):
         raise Blocked("Install Git and reopen setup. https://git-scm.com/downloads")
     print(f"Python {sys.version_info.major}.{sys.version_info.minor} and Git are available.")
@@ -295,8 +365,9 @@ def setup_wizard(settings_path):
         if not yes("Replace that settings file"):
             return 0
         previous = {}
-    mode = choose("Which model should the team use?", ["GitHub Copilot subscription (work)", "Local test model (development only)"],
-                  default=2 if previous.get("provider") == "local" else 1)
+    mode = 1
+    if not work_only():
+        mode = choose("Which model should the team use?", ["GitHub Copilot subscription (work)", "Local test model (development only)"])
     if mode == 1:
         values, can_demo = configure_copilot(previous)
         values.update(choose_copilot_role_models(values.get("copilot_exe"),
@@ -313,7 +384,8 @@ def setup_wizard(settings_path):
         "Visual Studio 2026 (with Copilot CLI / .github/agents)",
     ])
     executable = values.get("copilot_exe")
-    enable_ui = bool(executable) and yes("Enable desktop (computer-use) and web (browser-use) testing plugins in Copilot CLI", default=True)
+    enable_ui = bool(executable) and not work_only() and yes(
+        "Enable desktop and browser control plugins in Copilot CLI only if approved by IT")
     if not yes("Save these settings", default=True):
         print("Setup ended. The settings file was left alone.")
         return 0

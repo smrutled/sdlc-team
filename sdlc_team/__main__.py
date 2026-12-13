@@ -8,8 +8,8 @@ from pathlib import Path
 from .common import Blocked, read_json
 from .job import load_job
 from .providers import CopilotModel, LocalModel
-from .repository import git
-from .settings import DEFAULT_SETTINGS, apply_settings
+from .repository import project_root
+from .settings import apply_settings, default_runs, default_settings, work_only
 from .workflow import Workflow, export_agents
 
 
@@ -25,7 +25,7 @@ def parse_args():
     issue.add_argument("--ticket-md", type=Path, help="Local Markdown ticket with acceptance criteria")
     run.add_argument("--project-profile", type=Path, help="Reusable approved project checks and file scope")
     run.add_argument("--document", type=Path, action="append", default=[], help="Supporting Markdown or text file")
-    run.add_argument("--runs", type=Path, default=Path(".sdlc-runs"), help="Directory outside the target checkout")
+    run.add_argument("--runs", type=Path, help="Directory outside the target checkout")
     run.add_argument("--provider", choices=("local", "copilot"), help="Defaults to the saved provider or Copilot")
     run.add_argument("--endpoint", action="append", default=None,
                      help="Local OpenAI-compatible API base URL (include /v1; repeatable or comma-separated for load balancing)")
@@ -45,14 +45,18 @@ def parse_args():
     mode.add_argument("--plan-only", action="store_true", help="Write a task board without applying edits")
     mode.add_argument("--use-plan", type=Path, help="Execute a previously generated plan pinned to this job and HEAD")
     mode.add_argument("--resume", type=Path, help="Retry a run in a new directory, reusing matching validated worker drafts")
-    setup = commands.add_parser("setup", help="Walk through provider setup and an optional first demo")
-    setup.add_argument("--settings", type=Path, default=DEFAULT_SETTINGS, help="File for local defaults")
+    setup = commands.add_parser("setup", help="Check this computer or remember a work project")
+    setup.add_argument("--settings", type=Path, help="File for local defaults")
+    setup.add_argument("--advanced", action="store_true", help="Configure models and optional integrations")
+    doctor = commands.add_parser("doctor", help="Check local prerequisites without contacting Copilot or building")
+    doctor.add_argument("--settings", type=Path)
+    doctor.add_argument("--repo", type=Path, help="Check a specific local project instead of the saved project")
     chat = commands.add_parser("chat", help="Open Copilot CLI with the SDLC Team intake agent")
-    chat.add_argument("--settings", type=Path, default=DEFAULT_SETTINGS, help="Saved executable path for Copilot CLI")
+    chat.add_argument("--settings", type=Path, help="Saved executable path for Copilot CLI")
     status = commands.add_parser("status", help="Print a run's board as JSON")
     status.add_argument("run_dir", type=Path)
     recent = commands.add_parser("recent", help="Find recent local runs, optionally by ticket")
-    recent.add_argument("--runs", type=Path, default=Path(".sdlc-runs"))
+    recent.add_argument("--runs", type=Path)
     recent.add_argument("--issue")
     report = commands.add_parser("report", help="Check saved run evidence and summarize it for chat")
     report.add_argument("run_dir", type=Path)
@@ -78,18 +82,23 @@ def main():
         if args.command == "setup":
             from .setup_wizard import setup_wizard
 
-            return setup_wizard(args.settings)
+            return setup_wizard(args.settings or default_settings(), advanced=args.advanced)
+        if args.command == "doctor":
+            from .doctor import doctor
+
+            return doctor(args.settings or default_settings(), args.repo)
         if args.command == "chat":
             from .setup_wizard import start_chat
 
-            return start_chat(args.settings)
+            return start_chat(args.settings or default_settings())
         if args.command == "status":
             print(json.dumps(read_json(args.run_dir / "board.json"), indent=2, ensure_ascii=True))
             return 0
         if args.command in ("recent", "report"):
             from .report import recent_runs, run_report
 
-            result = recent_runs(args.runs.resolve(), args.issue) if args.command == "recent" else run_report(args.run_dir.resolve())
+            result = (recent_runs((args.runs or default_runs()).resolve(), args.issue)
+                      if args.command == "recent" else run_report(args.run_dir.resolve()))
             print(json.dumps(result, indent=2, ensure_ascii=True))
             return 0
         if args.command == "export-agents":
@@ -100,6 +109,15 @@ def main():
 
             mcp_command(args)
             return 0
+        if work_only():
+            if args.settings is None and default_settings().is_file():
+                args.settings = default_settings()
+            if not (args.plan_only or args.use_plan or args.resume):
+                raise Blocked("Work-only mode requires a plan. Start with --plan-only and review it in chat "
+                              "before using --use-plan or --resume.")
+        explicit_repo = args.repo is not None
+        if explicit_repo:
+            args.repo = project_root(args.repo.resolve())
         apply_settings(args)
         if not 1 <= args.workers <= 8 or not 0 <= args.repairs <= 6 or not 1 <= args.model_timeout <= 3600:
             raise Blocked("Use 1–8 workers, 0–6 repairs, and a model timeout of 1–3600 seconds")
@@ -110,10 +128,9 @@ def main():
         if not args.job and not args.ticket_md and not args.ticket_json:
             raise Blocked("Provide a job JSON file or a ticket")
         job = load_job(args.job, args.ticket_json, ticket_markdown=args.ticket_md, project_profile=args.project_profile,
-                       attachments=args.document)
-        repo = Path(git(args.repo.resolve(), "rev-parse", "--show-toplevel", checkout_settings=True)
-                    .decode("utf-8").strip()).resolve()
-        root = args.runs.resolve()
+                       attachments=args.document, profile_hash=args.profile_hash)
+        repo = args.repo if explicit_repo else project_root(args.repo)
+        root = (args.runs or default_runs()).resolve()
         if root.is_relative_to(repo):
             raise Blocked("Place --runs outside the target repository")
         run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]

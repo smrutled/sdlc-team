@@ -36,6 +36,11 @@ def git(cwd, *args, allowed=(0,), timeout=180, checkout_settings=False):
     return result.stdout
 
 
+def project_root(folder):
+    root = git(folder, "rev-parse", "--show-toplevel", timeout=10, checkout_settings=True)
+    return Path(root.decode("utf-8").strip()).resolve()
+
+
 def head(repo):
     return git(repo, "rev-parse", "--verify", "HEAD").decode().strip()
 

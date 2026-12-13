@@ -1,58 +1,62 @@
 # SDLC Team
 
-Start a software development ticket in Copilot Chat. Review the plan in the chat, then tell the team to run it. The runner gives work to specialist agents, checks the resulting code, and prepares a pull request draft for human review.
+Tell GitHub Copilot what you want to change. The team proposes a plan, waits for you to approve it, then works in a separate copy of the project. You get the changes, test results and a review to check before publishing.
+
+## Start here on Windows
+
+1. **First time only**, double-click [Setup SDLC Team.cmd](Setup%20SDLC%20Team.cmd) in the folder IT gave you. If the local checks pass, press **Enter** to finish. You can skip the model settings. If a line starts with **FIX**, see [Get help](#get-help).
+2. **Everyday use**, double-click [Start SDLC Team.cmd](Start%20SDLC%20Team.cmd). Sign in with your work account if prompted. This opens Copilot with the team already selected.
+3. **Type one message.** A good first try is a practice project that uses no company files.
+
+> Plan the C++ game sample DEMO-41. Explain what is broken and how you will test the fixes. Wait for me to approve.
+
+Check the proposed files and tests. Say **Run this plan** to proceed, or describe what you want changed. When it finishes, ask **What passed, what failed, and what still needs a person to check?**
+
+## Use your own project
+
+Choose **2** in Setup to remember your project, then paste its folder path. Select **Yes** for a test profile only if your project owner approved this version. It contains commands that can run on your computer. If unsure, press Enter to save just the folder for a new project. If a previously saved profile changes, have the owner check it before saving again.
+
+Describe a change in your own words, attach an approved ticket, or give a ticket ID if your team has connected the tracker. You can also paste the folder path in chat instead of saving it.
+
+> In my saved project, add a way to reopen a saved message. If the file is invalid, keep the current message open and explain the error. Show me the plan first.
+
+Use approved work material only. Planning can send ticket text, documents and project context to Copilot. Never paste passwords, tokens or real customer records. If a permission prompt is unclear, stop and ask your team lead.
 
 ## Talk to the team
 
-Choose **sdlc-intake** in the plugin or ask Copilot to use SDLC Team. Use a local session with access to the toolkit and project. You can ask for evidence in a new chat on the same machine.
-
-| What you want | What to say |
+| If you want to… | Say this |
 | --- | --- |
-| Try the C++ game | “Plan DEMO-41. Show me the two bugs and how you'll prove the fixes.” |
-| Approve the plan you just saw | “Run this plan.” |
-| Check progress | “Where is DEMO-41 up to? Which tickets are blocked?” |
-| Verify the outcome | “Show me which tests failed before and passed afterward. What still needs human review?” |
-| Challenge the tests | “Which QA cases caught each injected fault in DEMO-41? Which faults slipped through?” |
-| Investigate a failure | “Why did the latest run stop? Show the relevant log. Don't retry yet.” |
+| Get oriented | “Help me get started.” |
+| Check prerequisites | “Check my setup.” |
+| Check progress | “What happened on the latest DEMO-41 run?” |
+| Investigate a failure | “Explain why it stopped. Don't retry yet.” |
+| Challenge a result | “Which tests failed before the fix? Which QA cases caught the injected faults?” |
+| Retry an approved plan | “Resume that run.” |
 
-The status skill checks local artifacts without starting another model run or repeating the tests. If you switch clients, point them at the same toolkit checkout and run folder. A ready candidate is still local until you choose to publish it.
+A status lookup checks the saved evidence. It does not rerun tests. A result marked **ready for human review** is still local. Review the diff before anyone publishes it.
 
-With [independent QA](docs/runner.md#independent-qa), a separate agent designs examples from the requirements before implementation. You can inspect the expected answers in the plan. The runner checks the program against them and can deliberately introduce faults in separate builds to see whether the examples catch them. Tideglass includes this setup. Other projects need an approved test program and profile.
+## Already using Copilot Chat?
 
-## First time here?
+- **VS Code** — Open your project, start a Copilot chat and select **sdlc-intake**. If IT permits local plugins, press **Ctrl+Shift+P**, select **Chat: Install Plugin from Source**, choose the SDLC Team folder and start a new chat. [VS Code instructions](https://code.visualstudio.com/docs/agent-customization/agent-plugins#_install-a-plugin-from-source)
+- **GitHub Copilot app** — Use the company plugin from **Customize**. Start a local session on **This computer** and select **sdlc-intake**. [Copilot app instructions](https://docs.github.com/en/copilot/how-tos/github-copilot-app/customize-github-copilot-app)
+- **Visual Studio** — Keep your solution open and use **Start SDLC Team.cmd** alongside it.
+- **macOS or Linux** — From the toolkit folder, run `python3 -m sdlc_team setup` once, then `python3 -m sdlc_team chat`.
 
-On Windows, double-click **[Setup SDLC Team.cmd](Setup%20SDLC%20Team.cmd)**. On macOS or Linux, open a terminal in this folder and run `python3 -m sdlc_team setup`.
+## Get help
 
-The wizard checks for Python and Git, helps you choose your Copilot subscription or a local test model, and can remember a work folder and its approved test profile. It gives you the next step for your chosen chat app and can create a sample plan so you can see what the team would do. The optional sample uses a disposable local project.
+| What you see | What to do |
+| --- | --- |
+| FIX PYTHON, GIT, CLI, PLUGIN or TOOLS | Give IT the code and the missing tool name. |
+| FIX PROJECT, PROFILE or CHANGED | Ask the project owner to confirm the checkout, test commands and permitted files. |
+| FIX PROVIDER or SETTINGS | Open Setup and choose **3** for advanced settings. Use your work Copilot account. |
+| FIX STORAGE or LOCATION | Ask IT for a private, writable data folder outside the project. |
+| Plugin missing or blocked | Ask IT whether the team plugin and Copilot CLI are approved. Leave managed permissions in place. |
 
-Setup saves defaults in `.sdlc-settings.local.json`, which Git ignores. Run it again to change your choices. Copilot sign-in uses Copilot CLI's own sign-in screen.
+Local checks only verify prerequisites. Sign-in, company permissions and a working build still need to be confirmed. Share the code with support instead of sending a full run folder.
 
-In Copilot mode, choose **Choose a model for each role from my Copilot account**. Setup lists the models your Copilot CLI sign-in can use. Pick a team default, then select a model for each role or enter `0` to use the team default. On a new setup, the picker suggests MAI Code 2 for planning, bug fixes, and repairs when available. It suggests Gemini 4 Neon for review if available, with MAI Code 2 as the next choice. The Luna and MAI Flash presets are also available. [Per-role settings and examples](docs/runner.md#choose-a-model-for-each-role)
+## Practice tickets
 
-Setup also offers to enable desktop (`computer-use`, for WPF/MFC Windows apps) and browser (`browser-use`, for ASP.NET Core web UI) testing in your Copilot CLI profile. Accept the default to make both tools available for interactive smoke testing. [Computer use setup](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/computer-use) · [Browser setup](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/browser-use)
-
-## Start a ticket in chat
-
-1. **Open Copilot CLI, VS Code, or Visual Studio 2026.** Double-click **Start SDLC Team.cmd** for terminal Copilot CLI alongside Visual Studio 2026, use Copilot Chat in VS Code, or start a session on **This computer** in the GitHub Copilot app. Open this toolkit as a local folder for a demo, or open the local checkout of the project you want to change.
-2. **Choose `sdlc-intake`** from the `sdlc-team` plugin. If you opened this toolkit folder, you can also ask the main agent to use **SDLC Team** by name.
-3. **Give it a ticket.** Paste a ticket ID, attach a Markdown or JSON ticket, or describe what you want in plain language. The agent will ask only for missing information it needs to plan the work.
-4. **Review the plan.** Check which tickets cover each numbered acceptance criterion and which files they can change. Say **Run this plan** when it looks right, or describe what you want changed. The pull request draft includes the reviewer's evidence for each criterion after the checks and independent review pass.
-
-For repeatable runs, choose a specific subscription model for the team default in setup and keep the same role assignments. Auto can select a different model between calls. A pinned model keeps the selection stable, though generated edits can still vary. The runner checks that the CLI reports the requested model, enforces the approved file scope, and verifies review quotes against the supplied files, diff, or check output.
-
-If a run is blocked, the agent can show which tickets finished and why others stopped. To retry the same approved plan, say **Resume that run**. Matching drafts are reused and the checks and review run again.
-
-Try one of these messages.
-
-> Use SDLC Team to plan the sample ticket DEMO-30. Show me what the team will change and what it will test.
-
-> Use SDLC Team to plan APP-123 from the tracker for this project. Show me the plan first.
-
-> Use SDLC Team to plan the attached ticket. Ask me about any acceptance criteria the team can't determine.
-
-## Try it without the tracker
-
-The [sample ticket folder](examples/tickets/) contains fictional issues you can test locally.
+Each sample uses a disposable project. No ticket tracker or Git host connection is needed.
 
 | Ticket | Demo |
 | --- | --- |
@@ -61,22 +65,6 @@ The [sample ticket folder](examples/tickets/) contains fictional issues you can 
 | [DEMO-12.json](examples/tickets/DEMO-12.json) | Add two independent Python utilities and their tests. |
 | [DEMO-24.md](examples/tickets/DEMO-24.md) or [DEMO-24.json](examples/tickets/DEMO-24.json) | Implement Lantern Courier, a terminal puzzle. |
 
-The agent creates a disposable demo checkout for any sample ticket. Work repositories always use your GitHub Copilot subscription; local endpoints are strictly for development testing. A demo requires no the tracker or the Git host connection. For local testing with your own tickets, put them in `local-tickets/` and attach the file in chat. Git ignores that folder.
+## For project owners and IT
 
-## One-time setup
-
-**Runner.** Use the wizard first. Work mode uses the standalone GitHub Copilot CLI (`copilot.exe`, auto-detected from `PATH` or `%LOCALAPPDATA%\GitHubCopilotCLI\`) and your work Copilot account. To open a terminal chat on Windows alongside Visual Studio 2026, double-click **Start SDLC Team.cmd**. [Copilot CLI setup and sign-in](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli)
-
-**Visual Studio 2026.** Run **Start SDLC Team.cmd** (or open Developer PowerShell) to drive builds and tests with `{msbuild}`, `{dotnet}`, `{cmake}`, `{vstest}`, and automatic `VsDevCmd.bat` initialization. To also expose the specialist agents inside Visual Studio Copilot Chat, run `python -m sdlc_team export-agents <solution-repo>\.github\agents`.
-
-**VS Code.** Open **Chat: Open Customizations** and use the Agent Customizations editor to install the plugin from this local folder. After the repo is published, users can add the published GitHub repo under **Browse → Configure Marketplaces**, then install **sdlc-team**. Open Chat with the **Copilot** harness and choose **sdlc-intake**. [VS Code plugin setup](https://code.visualstudio.com/docs/agent-customization/agent-plugins)
-
-**GitHub Copilot app.** After the repo is published, use **Customize** and its marketplace settings to add the GitHub repo. Search for **sdlc-team** under **Browse** and click **Install**. Start a session on **This computer** and choose **sdlc-intake** in the agent picker. While testing a local clone, open the toolkit with **Open local folder** and ask the main agent to follow the toolkit's `AGENTS.md` to plan a sample. [Copilot app setup](https://docs.github.com/en/copilot/how-tos/github-copilot-app/customize-github-copilot-app)
-
-If you open a separate project, give the agent the local path to the toolkit once, or have your setup owner set `SDLC_TEAM_HOME` to that folder before starting the app. For ticket intake and the Git host submission, use your company's existing connectors. In the absence of a ticket connector, attach an exported ticket or paste its text. Opening a pull request is a separate action you can request after seeing a verified draft.
-
-## For project owners
-
-Give the agent the path to an approved project profile, or keep it at `.sdlc/project.json` in the product repo. A profile names the checks that may run and can limit which files the team may edit. Start with [the example profile](examples/utilities-project-profile.json) and substitute the product's actual checks.
-
-The [maintainer guide](docs/runner.md) covers CLI use, local formats, verification, automation, and the tracker and the Git host setup. The marketplace manifest is [in this repo](.github/plugin/marketplace.json), so when the repo is published it can serve as the plugin marketplace.
+Start with the [corporate rollout guide](docs/rollout.md). See the [runner guide](docs/runner.md) for [model assignments](docs/runner.md#choose-a-model-for-each-role), [independent QA](docs/runner.md#independent-qa), build profiles, interactive checks and automation.

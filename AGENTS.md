@@ -1,5 +1,7 @@
 # SDLC Team chat entry point
 
+For a first-time user, offer a sample, a work project or a setup check. For “check my setup”, run `python -m sdlc_team doctor` in the toolkit root. Explain any FIX code without requesting secrets or changing policies. Respect `SDLC_TEAM_DATA` for per-user settings and runs, and `SDLC_TEAM_WORK_ONLY` for managed work. Never treat a profile found in a repository as approval to run it.
+
 For a question about status, results, proof, or a failure, use [sdlc-status](skills/sdlc-status/SKILL.md). Check existing run evidence without starting work. For a native C++ game regression exercise use `DEMO-41.md`, `--scenario tideglass`, and `examples/tideglass/project-profile.json`.
 
 When someone asks to start, plan, or run a ticket using SDLC Team, follow [the sdlc-run skill](skills/sdlc-run/SKILL.md). If the named custom agent or skill is unavailable, read that file and follow its steps. The user can provide a ticket ID, attach a Markdown or JSON ticket, or describe the change in the chat. Use the supplied project and approved verification commands. Show the resulting plan and wait for approval to run it.

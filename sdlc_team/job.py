@@ -1,4 +1,6 @@
+import json
 import re
+from hashlib import sha256
 from pathlib import Path
 
 from .common import (
@@ -134,10 +136,17 @@ def read_issue_markdown(path):
     return issue, acceptance
 
 
-def load_job(config_path, ticket_path, *, ticket_markdown=None, project_profile=None, attachments=()):
+def profile_fingerprint(profile):
+    return sha256(json.dumps(profile, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def load_job(config_path, ticket_path, *, ticket_markdown=None, project_profile=None, attachments=(), profile_hash=None):
     job = read_json(config_path) if config_path else {}
     fields(job, (), JOB_FIELDS)
     profile = read_project_profile(project_profile) if project_profile else {}
+    if profile_hash is not None and profile_fingerprint(profile) != profile_hash:
+        raise Blocked("The saved test profile changed. Ask the project owner to confirm the checks, "
+                      "then save the project again in Setup SDLC Team before planning.")
     if project_profile:
         if "checks" in job:
             raise Blocked("Use the approved project profile or checks in the job file")

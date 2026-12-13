@@ -20,10 +20,13 @@ class SetupWizardTests(unittest.TestCase):
         self.root = Path(temporary.name).resolve()
         self.settings = self.root / "test.local.json"
         self.output = io.StringIO()
+        self.enterContext(patch("sdlc_team.setup_wizard.discovered_tools", return_value={}))
+        self.enterContext(patch("sdlc_team.setup_wizard.work_only", return_value=False))
+        self.enterContext(patch("sdlc_team.settings.work_only", return_value=False))
 
     def run_wizard(self, answers):
         with patch("builtins.input", side_effect=answers), redirect_stdout(self.output):
-            return setup_wizard(self.settings)
+            return setup_wizard(self.settings, advanced=True)
 
     def test_local_model_selection_saves_settings_and_offers_a_sample(self):
         with (patch("sdlc_team.setup_wizard.local_model_ids", return_value=["one", "two"]) as models,
@@ -94,13 +97,14 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("Check sign-in with /model.", self.output.getvalue())
         self.assertNotIn("role_models", read_settings(self.settings))
 
-    def test_copilot_setup_enables_both_ui_plugins_by_default_after_save(self):
+    def test_copilot_setup_requires_explicit_opt_in_and_save_for_ui_plugins(self):
         results = [CompletedProcess([], 1, "", "Disabled by managed settings."), CompletedProcess([], 0, "", "")]
         with (patch("sdlc_team.setup_wizard.find_copilot", return_value="copilot.exe"),
               patch("sdlc_team.setup_wizard.subprocess.run", side_effect=results) as run):
-            self.assertEqual(self.run_wizard(["1", "n", "1", "n", "3", "", "n"]), 0)
-            run.assert_not_called()
+            self.assertEqual(self.run_wizard(["1", "n", "1", "n", "3", "y", "n"]), 0)
             self.assertEqual(self.run_wizard(["1", "n", "1", "n", "3", "", "y", "n"]), 0)
+            run.assert_not_called()
+            self.assertEqual(self.run_wizard(["1", "n", "1", "n", "3", "y", "y", "n"]), 0)
         self.assertEqual([call.args[0] for call in run.call_args_list], [
             ["copilot.exe", "plugin", "enable", "browser-use"],
             ["copilot.exe", "plugin", "enable", "computer-use"],

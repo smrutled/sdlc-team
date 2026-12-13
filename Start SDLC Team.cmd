@@ -15,7 +15,7 @@ for %%P in (
     goto use_explicit
   )
 )
-echo Run Setup SDLC Team.cmd first.
+echo [FIX PYTHON] Ask IT for Python 3.12 or later. Then open Setup SDLC Team.cmd.
 pause
 exit /b 2
 

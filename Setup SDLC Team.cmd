@@ -15,8 +15,7 @@ for %%P in (
     goto use_explicit
   )
 )
-echo Install Python 3.12 or later and reopen this file.
-echo https://www.python.org/downloads/
+echo [FIX PYTHON] Ask IT for Python 3.12 or later. Then open this file again.
 pause
 exit /b 2
 

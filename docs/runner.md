@@ -4,7 +4,7 @@ Run a development task through planning, implementation, independent review, and
 
 For chat setup, start with [the quick start](../README.md). Run commands in this guide from the repository root.
 
-`python -m sdlc_team setup` saves local defaults, including a provider and optionally a product checkout and its approved profile. Pass `--settings .sdlc-settings.local.json` to a `run` invocation to use them. Explicit command options take precedence. A saved test profile applies only to its saved project checkout. Output, review, and approval rules are the same with or without a settings file.
+`python -m sdlc_team doctor` checks local prerequisites. Add `--repo <folder>` to inspect a specific project's tracked filenames and test profile. `python -m sdlc_team setup` offers a no-change exit, a saved project or advanced options. `python -m sdlc_team setup --advanced` opens model and integration settings directly. See [managed deployment](rollout.md) for per-user storage and work-only mode. Pass `--settings <saved-file>` to a `run` invocation to use saved options. A changed or substituted pinned test profile requires a fresh review in setup. A saved test profile applies only to its saved project checkout. Output, review, and approval rules are the same with or without a settings file.
 
 ## How the team works
 
@@ -50,7 +50,7 @@ For a service account, sign in as the identity that will actually run the job an
 
 ### Choose a model for each role
 
-In interactive setup, choose a Copilot preset or **Choose a model for each role from my Copilot account**. The picker queries the signed-in CLI for its current model catalog without sending a model prompt. Business users see the models available under their organization's policies. Sign in to the work account before configuring a work profile. [GitHub's guide to Copilot Business model access](https://docs.github.com/en/copilot/how-tos/copilot-on-github/set-up-copilot/configure-access-to-ai-models)
+In advanced setup, choose a Copilot preset or **Choose a model for each role from my Copilot account**. The picker queries the signed-in CLI for its current model catalog without sending a model prompt. Business users see the models available under their organization's policies. Sign in to the work account before configuring a work profile. [GitHub's guide to Copilot Business model access](https://docs.github.com/en/copilot/how-tos/copilot-on-github/set-up-copilot/configure-access-to-ai-models)
 
 Choose a default model and give individual roles their own assignments as needed. For a shared configuration, use the `role_models` map in [the example settings file](../examples/copilot-role-models.json). Roles omitted from the map use the run's default model. The runner applies these settings to its own planning, implementation, and review calls, including runs started from chat with the `sdlc-run` skill.
 
@@ -75,7 +75,7 @@ The plugin requires a Copilot session for interactive execution. The standalone 
 
 ### Desktop and web smoke tests
 
-The Copilot setup wizard defaults to enabling the CLI's bundled `computer-use` (Windows desktop apps: WPF, MFC, WinForms) and `browser-use` (ASP.NET Core web UI) plugins. The setting applies to future sessions in the current CLI profile. Organization policy and Copilot's ordinary tool approvals still apply. Marketplace installation loads the SDLC Team plugin. Run the setup wizard to configure the CLI profile. [Copilot CLI plugin activation](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference)
+Advanced setup offers an explicit opt-in to enable the CLI's bundled `computer-use` (Windows desktop apps: WPF, MFC, WinForms) and `browser-use` (ASP.NET Core web UI) plugins. The default leaves the CLI profile unchanged. Work-only mode omits this prompt. Enabling the plugins affects future sessions in the current CLI profile. Organization policy and Copilot's ordinary tool approvals still apply. Marketplace installation loads the SDLC Team plugin. [Copilot CLI plugin activation](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference)
 
 In a new interactive CLI session, check `/mcp list`, `/computer show`, or `/browser-use:doctor`. Computer use requires a supported local desktop and may ask for OS permissions. Browser use requires Node.js 22 or later and the GitHub Copilot browser extension. [Desktop requirements](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/computer-use) · [Browser requirements](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/browser-use)
 

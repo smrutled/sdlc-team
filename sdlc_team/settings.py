@@ -1,3 +1,5 @@
+import os
+import re
 from pathlib import Path
 
 from .common import Blocked, fields, read_json, string
@@ -6,8 +8,29 @@ from .providers import local_endpoints, validate_copilot_model, validate_copilot
 
 
 TOOLKIT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_SETTINGS = TOOLKIT_ROOT / ".sdlc-settings.local.json"
 MODEL_ROLES = WORKERS | {"chief", "checker", "repair", "qa"}
+
+
+def data_root():
+    value = os.environ.get("SDLC_TEAM_DATA")
+    if not value:
+        return TOOLKIT_ROOT
+    if not Path(value).is_absolute():
+        raise Blocked("Ask IT to set SDLC_TEAM_DATA to an absolute folder for your Windows or OS account.")
+    return Path(value).resolve()
+
+
+def default_settings():
+    return data_root() / ".sdlc-settings.local.json"
+
+
+def default_runs():
+    # Preserve the CLI's working-directory convention for existing automation.
+    return (data_root() if os.environ.get("SDLC_TEAM_DATA") else Path.cwd()) / ".sdlc-runs"
+
+
+def work_only():
+    return os.environ.get("SDLC_TEAM_WORK_ONLY", "").strip().lower() not in ("", "0", "no", "false")
 
 
 def validate_role_models(models, provider):
@@ -30,7 +53,7 @@ def read_settings(path):
     values = read_json(path)
     fields(values, ("provider",), (
         "endpoint", "endpoints", "model", "copilot_exe", "repo", "project_profile",
-        "role_models", "reasoning_effort", "role_reasoning_effort",
+        "role_models", "reasoning_effort", "role_reasoning_effort", "project_profile_sha256",
     ))
     for key, value in values.items():
         if key not in {"role_models", "role_reasoning_effort", "endpoints"}:
@@ -49,6 +72,9 @@ def read_settings(path):
         raise Blocked("The setup file contains options for a different provider. Run setup again")
     if "project_profile" in values and "repo" not in values:
         raise Blocked("A saved test profile must have a saved project folder")
+    if "project_profile_sha256" in values and (
+            "project_profile" not in values or not re.fullmatch("[0-9a-f]{64}", values["project_profile_sha256"])):
+        raise Blocked("The saved project profile fingerprint is invalid. Run setup again.")
     if "reasoning_effort" in values and provider == "copilot":
         validate_copilot_reasoning_effort(values["reasoning_effort"])
     validate_role_models(values.get("role_models", {}), provider)
@@ -60,6 +86,8 @@ def apply_settings(args):
     values = read_settings(args.settings) if args.settings else {}
     saved_provider = values.get("provider")
     args.provider = args.provider or saved_provider or "copilot"
+    if work_only() and args.provider != "copilot":
+        raise Blocked("Work-only mode requires GitHub Copilot. Run Setup SDLC Team to choose work settings.")
     if args.provider == saved_provider:
         for option in ("model", "copilot_exe", "reasoning_effort"):
             if getattr(args, option, None) is None and option in values:
@@ -100,5 +128,11 @@ def apply_settings(args):
     args.repo = args.repo or saved_repo
     if not args.repo:
         raise Blocked("Choose a project folder using --repo or save one in the setup wizard")
-    if args.project_profile is None and args.repo.resolve() == saved_repo and "project_profile" in values:
-        args.project_profile = Path(values["project_profile"])
+    args.profile_hash = None
+    if args.repo.resolve() == saved_repo and "project_profile" in values:
+        profile = Path(values["project_profile"])
+        args.project_profile = args.project_profile or profile
+        if args.project_profile.resolve() == profile.resolve():
+            args.profile_hash = values.get("project_profile_sha256")
+        elif "project_profile_sha256" in values:
+            raise Blocked("This project has a different saved profile. Review the replacement in Setup SDLC Team.")
