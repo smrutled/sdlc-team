@@ -10,6 +10,7 @@ from sdlc_team.common import Blocked, read_json, repo_path, write_json
 from sdlc_team.job import load_job
 from sdlc_team.protocol import edits, plan_tasks
 from sdlc_team.providers import Completion, TruncatedReply
+from sdlc_team.report import recent_runs, run_report
 from sdlc_team.repository import Snapshot, git, head
 from sdlc_team.workflow import Workflow, export_agents
 
@@ -79,12 +80,14 @@ class WorkflowTests(unittest.TestCase):
         create_demo(self.repo)
         self.original_commit = head(self.repo)
 
-    def workflow(self, name, model=None, repairs=0, role_models=None):
+    def workflow(self, name, model=None, repairs=0, role_models=None, ticket_id=None):
         run_path = self.root / name
         run_path.mkdir()
         job = {"goal": "Test deterministic gates", "acceptance": ["Existing tests pass"], "focus": [],
                "write_paths": ["numbers_tool.py", "text_tool.py"], "target_branch": "main",
                "checks": [{"name": "Unittest", "argv": ["{python}", "-m", "unittest", "discover"], "timeout": 15}]}
+        if ticket_id:
+            job["ticket_id"] = ticket_id
         workflow = Workflow(self.repo, run_path, job, 2, repairs, "test", "scripted", role_models=role_models)
         workflow.provider = model or ScriptedModel()
         return workflow
@@ -188,6 +191,7 @@ class WorkflowTests(unittest.TestCase):
         planner.execute(plan_only=True)
         plan = planner.run_dir / "plan.json"
         self.assertEqual(planner.board["status"], "planned")
+        self.assertFalse(run_report(planner.run_dir)["evidence_checked"])
         self.assertIn("What success looks like", (planner.run_dir / "plan.md").read_text(encoding="utf-8"))
         self.assertFalse((planner.run_dir / "candidate.bundle").exists())
         self.workflow("use-plan", ScriptedModel(True)).execute(previous=plan)
@@ -195,6 +199,47 @@ class WorkflowTests(unittest.TestCase):
         different.job["goal"] = "Changed after planning"
         with self.assertRaisesRegex(Blocked, "different base commit or normalized job"):
             different.execute(previous=plan)
+        changed = read_json(plan)
+        changed["tasks"][0]["title"] = "A different task after approval"
+        write_json(plan, changed)
+        with self.assertRaisesRegex(Blocked, "no longer matches its board"):
+            self.workflow("substituted").execute(previous=plan)
+
+    def test_chat_report_checks_actual_evidence_and_stays_read_only(self):
+        run = self.workflow("chat", ScriptedModel(True), ticket_id="DEMO-78")
+        run.execute()
+        root = run.run_dir
+        board = (root / "board.json").read_bytes()
+        self.assertEqual(recent_runs(self.root, "demo-78")[0]["run"], str(root))
+        self.assertEqual(recent_runs(self.root, "DEMO-7"), [])
+        report = run_report(root)
+        self.assertTrue(report["evidence_checked"])
+        self.assertEqual(report["changed_files"], ["numbers_tool.py", "text_tool.py"])
+        self.assertEqual((root / "board.json").read_bytes(), board)
+        for path, replacement in [
+            ("candidate.diff", b"other patch"),
+            ("review-1.json", b'{"verdict":"pass","findings":[],"summary":"Trust me"}'),
+            ("proof-1/results.json", b'{"commit":"other","checks":[]}'),
+            ("proof-1/check-1.log", b"no matching quote"),
+            ("pull-request.md", b"Claim unsupported results"),
+        ]:
+            file = root / path
+            original = file.read_bytes()
+            file.write_bytes(replacement)
+            with self.subTest(path=path), self.assertRaises(Blocked):
+                run_report(root)
+            file.write_bytes(original)
+
+    def test_chat_plugin_exposes_status_skill_and_matching_marketplace_version(self):
+        root = Path(__file__).resolve().parents[1]
+        plugin = read_json(root / "plugin.json")
+        listing, = read_json(root / ".github/plugin/marketplace.json")["plugins"]
+        self.assertEqual((plugin["name"], plugin["version"]), (listing["name"], listing["version"]))
+        agent = (root / "com.github.copilot/agents/sdlc-intake.agent.md").read_text(encoding="utf-8")
+        for name in ("sdlc-run", "sdlc-status", "sdlc-handoff"):
+            self.assertIn(name, agent)
+            skill = (root / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+            self.assertTrue(skill.startswith(f"---\nname: {name}\n"))
 
     def test_concurrent_paths_must_be_independent(self):
         first = ticket("first", "numbers_tool.py")

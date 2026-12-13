@@ -379,7 +379,10 @@ class CopilotModel:
         try:
             result = subprocess.run(cmd, cwd=self.cwd, env=self.env, input=prompt, encoding="utf-8",
                                     errors="replace", capture_output=True, timeout=self.timeout, check=False)
-        except (OSError, subprocess.TimeoutExpired) as error:
+        except subprocess.TimeoutExpired as error:
+            raise Blocked(f"Copilot CLI timed out after {self.timeout}s waiting for {requested}. "
+                          "Retry or increase --model-timeout.") from error
+        except OSError as error:
             raise Blocked(f"Copilot CLI could not complete the request: {error}") from error
         if result.returncode:
             messages = [data["message"] for event_type, data in copilot_events(result.stdout)

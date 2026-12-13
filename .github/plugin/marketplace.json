@@ -4,8 +4,8 @@
   "plugins": [
     {
       "name": "sdlc-team",
-      "description": "Start from a ticket in chat and prepare a tested change for human review",
-      "version": "0.3.0",
+      "description": "Plan work in chat, run approved changes, check progress and show test evidence for human review",
+      "version": "0.4.0",
       "source": "./"
     }
   ]

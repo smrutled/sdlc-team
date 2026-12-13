@@ -1,12 +1,17 @@
 """Verify CTest's per-test JUnit evidence independently of model output."""
 
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from xml.etree import ElementTree
 
 from .common import Blocked, fields, repo_path, strings
 
 
 MAX_REPORT_BYTES = 8_000_000
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
 
 
 def validate_ctest(config, argv):

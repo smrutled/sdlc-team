@@ -1,0 +1,123 @@
+"""Read-only run discovery and evidence checks for Copilot chat."""
+
+from .checks import log_excerpt
+from .common import Blocked, read_json
+from .evidence import check_ctest, digest
+from .job import validate_checks, validate_limits
+from .protocol import review
+from .repository import Snapshot, diff, git, head
+
+
+def recent_runs(root, issue=None):
+    # Only inspect run directories and one level of named run groups.
+    files = [*root.glob("*/board.json"), *root.glob("*/*/board.json")]
+    rows = []
+    for path in sorted(files, key=lambda p: p.parent.name, reverse=True):
+        try:
+            board = read_json(path)
+        except Blocked:
+            continue
+        if not isinstance(board, dict) or not {"status", "branch", "tickets"} <= board.keys():
+            continue
+        if issue and board.get("ticket_id") != issue.upper():
+            continue
+        rows.append({"run": str(path.parent), "issue": board.get("ticket_id"),
+                     "status": board["status"], "base": board.get("base"), "candidate": board.get("candidate")})
+        if len(rows) == 15:
+            break
+    return rows
+
+
+def _proof(root, number, record, commit, checks, previous):
+    directory = root / f"proof-{number}"
+    proof = read_json(directory / "results.json")
+    if (not commit or record["commit"] != commit or proof["commit"] != commit
+            or proof["checks"] != record["checks"] or len(checks) != len(proof["checks"]) or not checks):
+        raise Blocked("Board, commit and check results disagree")
+    for i, (check, result) in enumerate(zip(checks, proof["checks"]), 1):
+        log = directory / f"check-{i}.log"
+        if (result["name"] != check["name"] or result["argv"] != check["argv"]
+                or result["log"] != log.relative_to(root).as_posix() or not log.is_file()):
+            raise Blocked("Check configuration or log does not match the plan")
+        if "log_sha256" in result and digest(log) != result["log_sha256"]:
+            raise Blocked(f"Check log changed for {check['name']}")
+        config = check.get("ctest")
+        expected = number == 0 and bool(config and config.get("baseline_failures"))
+        if (result["status"] != ("expected_failure" if expected else "pass")
+                or type(result["exit_code"]) is not int or bool(result["exit_code"]) != expected):
+            raise Blocked(f"Unexpected result for {check['name']}")
+        if config:
+            report = directory / "build" / config["report"]
+            observed = {"exit_code": result["exit_code"]}
+            check_ctest(report, config, observed, baseline=number == 0, previous=previous.get(check["name"], []))
+            if (result["report"] != report.relative_to(root).as_posix()
+                    or observed["report_sha256"] != result["report_sha256"] or observed["tests"] != result["tests"]):
+                raise Blocked(f"CTest evidence changed for {check['name']}")
+            if number == 0:
+                previous[check["name"]] = observed["tests"]["passed"] + observed["tests"]["failed"]
+
+
+def check_ready_evidence(root, board):
+    plan = read_json(root / "plan.json")
+    job = plan["job"]
+    handoff = read_json(root / "handoff.json")
+    repo = root / "candidate"
+    base, candidate = board["base"], board["candidate"]
+    number = len(board["attempts"])
+    last = board["attempts"][-1]
+    if (base != plan["base"] or base != handoff["base_commit"] or candidate != head(repo)
+            or candidate != handoff["verified_commit"] or last["checks"] != handoff["checks"]
+            or handoff["source_branch"] != board["branch"] or last["verdict"] != "pass"
+            or last["review"] != f"review-{number}.json" or handoff["review"] != last["review"]):
+        raise Blocked("Candidate, plan, board or handoff disagree")
+    for filename, expected in (("plan.json", board.get("plan_sha256")),
+                               ("handoff.json", board.get("handoff_sha256")),
+                               (last["review"], last.get("review_sha256"))):
+        if expected is not None and digest(root / filename) != expected:
+            raise Blocked(f"Saved evidence changed in {filename}")
+    if handoff["description"] != (root / "pull-request.md").read_text(encoding="utf-8"):
+        raise Blocked("Pull request draft and handoff disagree")
+    refs = git(repo, "bundle", "list-heads", str((root / "candidate.bundle").resolve()))
+    if refs.decode().splitlines() != [f"{candidate} refs/heads/{board['branch']}"]:
+        raise Blocked("Bundle does not contain the verified candidate branch")
+    patch = diff(repo, base, candidate)
+    if not patch or patch != (root / "candidate.diff").read_bytes():
+        raise Blocked("Saved diff does not match the candidate commit")
+    checks = job["checks"]
+    validate_checks(checks)
+    baseline = max((i for i, check in enumerate(checks, 1) if check.get("ctest", {}).get("baseline_failures")), default=0)
+    previous = {}
+    if baseline:
+        _proof(root, 0, board["baseline"], base, checks[:baseline], previous)
+    _proof(root, number, last, candidate, checks, previous)
+    verdict = read_json(root / last["review"])
+    if verdict["verdict"] != "pass":
+        raise Blocked("Final review did not pass")
+    limits = validate_limits(job.get("limits"))
+    snapshot = Snapshot(repo, max_file=limits["max_file_bytes"])
+    sources = {entry["source"][5:] for entry in verdict.get("coverage", []) if entry["source"].startswith("file:")}
+    logs = [{**check, "output_tail": log_excerpt(root / check["log"], limit=limits["max_log_bytes"])}
+            for check in last["checks"]]
+    review(verdict, {"job": job, "diff": patch.decode("utf-8", "replace"), "proof": {"checks": logs},
+                     "candidate_files": {name: snapshot.read(name) for name in sources}})
+    changed = git(repo, "diff", "--name-only", "-z", base, candidate).decode("utf-8").split("\0")
+    return {"changed_files": [name for name in changed if name], "reviewer_assessments": verdict["coverage"],
+            "criteria": job["acceptance"], "evidence_checked": True}
+
+
+def run_report(root):
+    board = read_json(root / "board.json")
+    try:
+        result = {key: board[key] for key in ("status", "ticket_id", "base", "candidate", "tickets")}
+        result["run"] = str(root)
+        result["evidence_checked"] = False
+        for key in ("error", "questions", "baseline"):
+            if key in board:
+                result[key] = board[key]
+        if board["attempts"]:
+            result["last_attempt"] = board["attempts"][-1]
+        if board["status"] == "ready_for_human_review":
+            result.update(check_ready_evidence(root, board))
+        return result
+    except (KeyError, TypeError, AttributeError, IndexError, ValueError, OSError) as error:
+        raise Blocked(f"Incomplete or unreadable run evidence. {error}") from error

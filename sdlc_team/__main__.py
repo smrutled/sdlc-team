@@ -51,6 +51,11 @@ def parse_args():
     chat.add_argument("--settings", type=Path, default=DEFAULT_SETTINGS, help="Saved executable path for Copilot CLI")
     status = commands.add_parser("status", help="Print a run's board as JSON")
     status.add_argument("run_dir", type=Path)
+    recent = commands.add_parser("recent", help="Find recent local runs, optionally by ticket")
+    recent.add_argument("--runs", type=Path, default=Path(".sdlc-runs"))
+    recent.add_argument("--issue")
+    report = commands.add_parser("report", help="Check saved run evidence and summarize it for chat")
+    report.add_argument("run_dir", type=Path)
     agents = commands.add_parser("export-agents", help="Write native Copilot custom agent profiles")
     agents.add_argument("destination", type=Path, help="For example, a repository's .github/agents directory")
     tools = commands.add_parser("mcp-tools", help="List an existing MCP server's tools and argument schemas")
@@ -80,6 +85,12 @@ def main():
             return start_chat(args.settings)
         if args.command == "status":
             print(json.dumps(read_json(args.run_dir / "board.json"), indent=2, ensure_ascii=True))
+            return 0
+        if args.command in ("recent", "report"):
+            from .report import recent_runs, run_report
+
+            result = recent_runs(args.runs.resolve(), args.issue) if args.command == "recent" else run_report(args.run_dir.resolve())
+            print(json.dumps(result, indent=2, ensure_ascii=True))
             return 0
         if args.command == "export-agents":
             export_agents(args.destination.resolve())

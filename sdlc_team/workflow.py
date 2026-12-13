@@ -16,8 +16,10 @@ from .common import (
     write_json,
     write_text,
 )
+from .evidence import digest
 from .job import validate_limits
 from .providers import Completion, TruncatedReply, json_reply
+from .report import check_ready_evidence
 from .repository import Snapshot, checkout_changed, clone, commit_changes, diff, git, head, repo_git_author
 
 
@@ -156,6 +158,11 @@ class Workflow:
         documents = self.job.get("documents", {})
         count = len(self.job["acceptance"])
         if previous:
+            board_path = previous.with_name("board.json")
+            if previous.name == "plan.json" and board_path.is_file():
+                board = read_json(board_path)
+                if not isinstance(board, dict) or ("plan_sha256" in board and digest(previous) != board["plan_sha256"]):
+                    raise Blocked("The saved plan no longer matches its board. Generate a fresh plan for approval")
             saved = read_json(previous)
             fields(saved, ("base", "job", "tasks"), ("version", "job_hash"))
             version = saved.get("version", 1)
@@ -410,6 +417,7 @@ class Workflow:
             "base": base, "job": job_for_model(self.job), "job_hash": fingerprint(self.job), "tasks": tasks,
         })
         self.write_plan_summary(tasks)
+        self.board["plan_sha256"] = digest(self.run_dir / "plan.json")
         self.board["tickets"] = {task["id"]: {"state": "todo", "role": task["role"], "title": task["title"]}
                                  for task in tasks}
         if plan_only:
@@ -483,9 +491,11 @@ class Workflow:
                 verdict = self.ask("checker", f"review-{attempt}", review_payload,
                                    lambda response: protocol.review(response, review_payload))
                 record.update(review=f"review-{attempt}.json", verdict=verdict["verdict"])
+                record["review_sha256"] = digest(self.run_dir / record["review"])
                 self.save()
                 if verdict["verdict"] == "pass":
                     self.handoff(record, verdict)
+                    check_ready_evidence(self.run_dir, self.board)
                     for ticket in self.board["tickets"].values():
                         ticket["state"] = "done"
                     self.stage("ready_for_human_review")
@@ -626,6 +636,7 @@ class Workflow:
             "base_commit": base, "verified_commit": commit, "checks": record["checks"],
             "review": record["review"],
         })
+        self.board["handoff_sha256"] = digest(self.run_dir / "handoff.json")
 
     def block(self, message):
         self.board["error"] = str(message)

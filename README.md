@@ -2,6 +2,20 @@
 
 Start a software development ticket in Copilot Chat. Review the plan in the chat, then tell the team to run it. The runner gives work to specialist agents, checks the resulting code, and prepares a pull request draft for human review.
 
+## Talk to the team
+
+Choose **sdlc-intake** in the plugin or ask Copilot to use SDLC Team. Use a local session with access to the toolkit and project. You can ask for evidence in a new chat on the same machine.
+
+| What you want | What to say |
+| --- | --- |
+| Try the C++ game | “Plan DEMO-41. Show me the two bugs and how you'll prove the fixes.” |
+| Approve the plan you just saw | “Run this plan.” |
+| Check progress | “Where is DEMO-41 up to? Which tickets are blocked?” |
+| Verify the outcome | “Show me which tests failed before and passed afterward. What still needs human review?” |
+| Investigate a failure | “Why did the latest run stop? Show the relevant log. Don't retry yet.” |
+
+The status skill checks local artifacts without starting another model run or repeating the tests. If you switch clients, point them at the same toolkit checkout and run folder. A ready candidate is still local until you choose to publish it.
+
 ## First time here?
 
 On Windows, double-click **[Setup SDLC Team.cmd](Setup%20SDLC%20Team.cmd)**. On macOS or Linux, open a terminal in this folder and run `python3 -m sdlc_team setup`.
@@ -40,6 +54,7 @@ The [sample ticket folder](examples/tickets/) contains fictional issues you can 
 | Ticket | Demo |
 | --- | --- |
 | [DEMO-30.md](examples/tickets/DEMO-30.md) | Add summary statistics across a Visual Studio 2026 C++ dynamic DLL and C# MEF plugin library. |
+| [DEMO-41.md](examples/tickets/DEMO-41.md) | Fix two regressions in [Tideglass](examples/tideglass/game/README.md), a three-level C++17 sailing puzzle. Prove three tests fail before the fixes and seven pass afterward. |
 | [DEMO-12.json](examples/tickets/DEMO-12.json) | Add two independent Python utilities and their tests. |
 | [DEMO-24.md](examples/tickets/DEMO-24.md) or [DEMO-24.json](examples/tickets/DEMO-24.json) | Implement Lantern Courier, a terminal puzzle. |
 

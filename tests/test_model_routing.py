@@ -1,6 +1,6 @@
 import json
 import unittest
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 from unittest.mock import patch
 
 from sdlc_team.common import Blocked
@@ -28,6 +28,15 @@ class CopilotCatalogTests(unittest.TestCase):
 
 
 class CopilotModelEvidenceTests(unittest.TestCase):
+    def test_timeout_gives_an_actionable_message_without_cli_internals(self):
+        model = CopilotModel.__new__(CopilotModel)
+        model.model, model.command, model.timeout = "mai-code-2", ["copilot"], 180
+        model.cwd = model.env = None
+        with patch("sdlc_team.providers.subprocess.run", side_effect=TimeoutExpired(["private-path"], 180)):
+            with self.assertRaisesRegex(Blocked, "timed out after 180s waiting for mai-code-2") as error:
+                model.complete("Plan", "{}")
+        self.assertNotIn("private-path", str(error.exception))
+
     def test_session_error_invalidates_an_earlier_message_even_on_successful_exit(self):
         output = "\n".join([event("assistant.message", content="{}"), event("session.error", message="Quota limit")])
         with self.assertRaisesRegex(Blocked, "Quota limit"):

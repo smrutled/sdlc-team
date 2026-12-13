@@ -5,7 +5,7 @@ from pathlib import Path
 from time import monotonic
 
 from .common import Blocked, write_json
-from .evidence import check_ctest
+from .evidence import check_ctest, digest
 from .repository import clone, git, head
 from .toolchain import expand_check_argv, vs_dev_environment
 
@@ -152,6 +152,7 @@ def verify(integration, commit, run_dir, attempt, checks, *, default_vs_dev_env=
                 stream.write(f"\nRunner error: {error}\n".encode("utf-8", "replace"))
         if head(checkout) != commit or git(checkout, "status", "--porcelain", "--untracked-files=no"):
             result.update(status="error", detail="Check changed the candidate HEAD or tracked files")
+        result["log_sha256"] = digest(log)
         result["seconds"] = round(monotonic() - started, 3)
         print(f"{result['status']}: {check['name']} ({result['seconds']:g}s)", flush=True)
         results.append(result)
