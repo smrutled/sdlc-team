@@ -158,6 +158,13 @@ class OrientationTests(unittest.TestCase):
 
     def test_planner_rechecks_new_scope_and_workers_receive_only_their_guidance(self):
         calls = []
+        (self.repo / "codec.vcxproj").write_text(
+            '<Project><ItemGroup><ClCompile Include="src/codec/decode.cpp"/></ItemGroup></Project>')
+        (self.repo / "src/codec/CMakeLists.txt").write_text(
+            "add_library(codec decode.cpp)\nadd_executable(tests ../../tests/test_codec.cpp)\n"
+            "target_link_libraries(tests PRIVATE codec)\nadd_test(NAME codec_test COMMAND tests)")
+        git(self.repo, "add", ".")
+        self.commit()
 
         class Model:
             def complete(self, prompt, payload):
@@ -188,6 +195,7 @@ class OrientationTests(unittest.TestCase):
         self.assertNotIn(SKILL, calls[0][1]["repository_guidance"]["files"])
         self.assertIn(SKILL, calls[1][1]["repository_guidance"]["files"])
         self.assertIn("src/ui/AGENTS.md", calls[1][1]["repository_guidance"]["files"])
+        self.assertEqual(calls[1][1]["repository"]["build_map"]["outside_ctest_required"], ["codec_test"])
         report = run_report(plan.run_dir)
         self.assertEqual(report["plan"]["repository"]["tickets"]["codec"]["skills"], [SKILL])
         self.assertIn(SKILL, (plan.run_dir / "plan.md").read_text(encoding="utf-8"))
@@ -201,7 +209,11 @@ class OrientationTests(unittest.TestCase):
         implementation = self.workflow("approved", Model())
         implementation.execute(previous=saved)
         self.assertEqual(implementation.board["status"], "ready_for_human_review")
+        comparison = run_report(implementation.run_dir)["declared_test_names"]
+        self.assertEqual(comparison, {"matched_in_passing_ctest": [], "absent_from_ctest_reports": ["codec_test"]})
         workers = {d["ticket"]["id"]: d for role, d in calls if role == "FEATURE_DEV"}
+        self.assertEqual(list(workers["codec"]["base_source_variants"]), ["src/codec/decode.cpp"])
+        self.assertNotIn("codec.vcxproj", json.dumps(workers["ui"]))
         self.assertNotIn(SKILL, workers["codec"]["files"])
         self.assertIn(SKILL, workers["codec"]["repository_guidance"]["files"])
         self.assertNotIn("src/ui/AGENTS.md", json.dumps(workers["codec"]))

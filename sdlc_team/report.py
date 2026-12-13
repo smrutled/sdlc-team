@@ -1,6 +1,7 @@
 """Read-only run discovery and evidence checks for Copilot chat."""
 
 from . import qa
+from .build_map import related_test_names
 from .checks import log_excerpt
 from .common import Blocked, read_json
 from .evidence import check_ctest, digest
@@ -171,6 +172,12 @@ def check_ready_evidence(root, board):
     changed = git(repo, "diff", "--name-only", "-z", base, candidate).decode("utf-8").split("\0")
     result = {"changed_files": [name for name in changed if name], "reviewer_assessments": verdict["coverage"],
               "criteria": job["acceptance"], "qa_cases": cases, "evidence_checked": True}
+    related = related_test_names(plan.get("repository", {}).get("build_map", {}))
+    if related:
+        passed = {name for config, check in zip(checks, last["checks"]) if "ctest" in config
+                  for name in check["tests"]["passed"]}
+        result["declared_test_names"] = {"matched_in_passing_ctest": sorted(related & passed),
+                                         "absent_from_ctest_reports": sorted(related - passed)}
     if cases:
         result["planned_mutations"] = [m["name"] for m in checks[-1]["qa"].get("mutations", [])]
     return result

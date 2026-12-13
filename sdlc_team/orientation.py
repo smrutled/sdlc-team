@@ -3,6 +3,7 @@ import json
 import re
 from collections import Counter
 
+from .build_map import build_map, related_test_names
 from .common import expand_focus_patterns, is_glob_pattern
 from .guidance import Guidance
 from .repository import NOISY_DIRS
@@ -49,6 +50,7 @@ class Orientation:
         self.inventory = {"paths": [], "total": len(ranked)}
         remaining = snapshot.max_inventory
         self.optional = []
+        self.manifests = []
         for _, path, group in ranked:
             if remaining > 0:
                 remaining -= len(json.dumps(path, ensure_ascii=False).encode()) + 2
@@ -56,6 +58,9 @@ class Orientation:
                     self.inventory["paths"].append(path)
             if group and len(groups[group]) < 10:
                 groups[group].append(path)
+            if group == "build" and (path.casefold().endswith((".vcxproj", ".csproj"))
+                                     or path.rpartition("/")[2].casefold() == "cmakelists.txt"):
+                self.manifests.append(path)
             if (path in selected and path not in exact and path not in self.guidance.paths
                     and len(self.optional) < 32):
                 self.optional.append(path)
@@ -63,6 +68,23 @@ class Orientation:
                         "inventory_shown": len(self.inventory["paths"]),
                         "largest_directories": dict(directories.most_common(12)), **groups}
         self.catalog = self.guidance.catalog(terms)
+        self.build_focus = self.explicit or self.optional
+        if self.manifests:
+            self.summary["build_map"] = build_map(snapshot, self.manifests, self.build_focus)
+        self.last_focus = self.build_focus
+        self.last_map = self.summary.get("build_map")
+
+    def for_edits(self, edits, checks):
+        """Recenter the map on actual edit paths after planning."""
+        if not self.manifests:
+            return self.summary
+        if edits != self.last_focus:
+            self.last_map = build_map(self.guidance.snapshot, self.manifests, edits)
+            self.last_focus = edits
+        details = self.last_map
+        required = {name for check in checks for name in check.get("ctest", {}).get("required", [])}
+        related = related_test_names(details)
+        return {**self.summary, "build_map": {**details, "outside_ctest_required": sorted(related - required)}}
 
     def preview(self):
         targets = list(dict.fromkeys([*self.explicit, *self.optional]))

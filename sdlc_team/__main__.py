@@ -102,7 +102,8 @@ def main():
                 raise Blocked("Tell SDLC Team the project folder or specify --repo")
             root = project_root(Path(repo).resolve())
             base = head(root)
-            scan = Orientation(Snapshot(root, revision=base), path_patterns(args.focus), args.goal)
+            focus = path_patterns([item.replace("\\", "/") for item in args.focus])
+            scan = Orientation(Snapshot(root, revision=base), focus, args.goal)
             print(json.dumps({"project": root.name, "committed_only": True, "base": base,
                               **scan.preview()}, indent=2))
             return 0

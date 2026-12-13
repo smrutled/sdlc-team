@@ -6,7 +6,7 @@ Tell GitHub Copilot what you want to change. The team proposes a plan, waits for
 
 You need Git, Python 3.12 or newer and the standalone GitHub Copilot CLI. Use your usual Copilot sign-in. The core team runs directly from this folder. There is no installer, package restore or required setup wizard.
 
-1. **Clone this repository** into its own folder. In VS Code, press **Ctrl+Shift+P**, choose **Git: Clone**, paste the repository URL and open the resulting folder. If you already have a clone, use it.
+1. **Clone this repository** into its own folder. In VS Code, press **Ctrl+Shift+P**, choose **Git: Clone**, paste `https://github.com/smrutled/sdlc-team.git` and open the resulting folder. If you already have a clone, use it.
 2. **Open the team** using any one of the options below.
 3. **Type “Help me get started”** or paste the sample request.
 
@@ -36,6 +36,12 @@ The team scans the committed project automatically before planning. To preview w
 > Map `C:\Projects\my-app`. Which instructions apply to `src/codec/decode.cpp`? Show me relevant skills and tests. Don’t start work.
 
 The preview reads local Git data and shows likely build and test files. Each plan lists the instructions and selected skill references for its proposed edits. Check those against your team's expectations before approving. [See what the scan covers](docs/runner.md#repository-scan).
+
+For a shared file, try asking about its impact before requesting edits.
+
+> Which projects use this file? Which settings change its behavior? Show me which tests could cover the change and what we still need to check.
+
+When the team recognizes a build system, it uses the project's own build declarations as clues. Other projects still get the file inventory, instructions and normal planning workflow. Only recorded checks can tell you what ran.
 
 Describe a change in your own words, attach an approved ticket, or give a ticket ID if your team has connected the tracker.
 

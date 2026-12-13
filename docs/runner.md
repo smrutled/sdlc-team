@@ -31,6 +31,18 @@ The isolated Copilot calls have automatic custom instructions disabled. The runn
 
 Check `plan.md` for the paths assigned to each ticket. The saved plan records the selection against the base commit. If an older plan omits applicable guidance or the selection changes, create and approve a fresh plan. A listed file shows intended context, not proof the model followed it. Use approved checks for mandatory conventions.
 
+### Build and test discovery
+
+The scan looks for committed build declarations without executing build tools. An exact `--focus` works with either slash style in the preview. The runner recomputes the map for the actual proposed edits. Unsupported build systems keep the standard file inventory, instruction discovery and approved checks.
+
+- CMake discovery reads simple literal source lists, link and dependency declarations, and named tests. It associates direct consumers within the same `CMakeLists.txt`. It does not evaluate conditions, variables or generated test names. For C# projects the scan reads explicit compile items and project references. Implicit SDK source inclusion requires separate confirmation.
+- For Visual C++ the scan looks across projects for shared files. It distinguishes compile items, listed headers and possible use via include directories. The nearest ancestor `Directory.Build.props` is a candidate for inheritance. The scan follows a bounded set of tracked property imports, including explicit parent imports. It can resolve simple path properties and treats the nearest ancestor solution directory as a hint for `SolutionDir`. It never runs MSBuild, reads environment variables from the project or opens paths outside the Git tree.
+- For focused C++ files it compares preprocessor guard names with declared definitions. Project details include definition origins, simple configuration labels and possible build exclusions. The map omits definition values. A definition set to zero can still match by name. Conditions, overrides, compiler options and generated headers can alter effective settings. Confirm selected configurations and dependent applications with approved checks.
+
+The preview samples up to 24 non-native-project manifests (1 MB total), 1,024 Visual C++ projects (16 MB), 256 property or shared item files (2 MB), and eight focused C++ files (512 KB). Per-file limits still apply. It shows up to 12 targets and up to 24 project details per focused file within a shared display budget. Counts can exceed the displayed lists. Check `limited`, `skipped` and `unresolved_declarations` before interpreting gaps.
+
+The plan flags related test names absent from `ctest.required` without changing the approved checks. A verified run's `report` compares those base declarations and other related names with passing candidate CTest results. A name match cannot establish code coverage. An absent name means the checked reports did not record that name. Another harness might have exercised the same behavior.
+
 ## How the team works
 
 | Role | Responsibility |

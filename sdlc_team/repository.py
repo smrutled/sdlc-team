@@ -140,9 +140,11 @@ class Snapshot:
             self.entries[path] = (mode, oid)
         self.canonical = {path.casefold(): path for path in self.entries}
 
-    def preload(self, names):
-        """Read guidance in two Git calls. Check sizes before requesting any bodies."""
+    def preload(self, names, *, optional_bytes=None):
+        """Batch read committed text. Optional discovery skips unusable or over-budget files."""
         names = list(dict.fromkeys(p for p in names if p not in self._cache))
+        if optional_bytes is not None:
+            names = [p for p in names if self.entries[p][0] in {"100644", "100755"}]
         if not names:
             return
         if len(names) > 1024:
@@ -150,24 +152,51 @@ class Snapshot:
         for path in names:
             if self.entries[path][0] not in {"100644", "100755"}:
                 raise Blocked(f"{path!r} is not a regular Git file")
-        request = "".join(self.entries[p][1] + "\n" for p in names).encode("ascii")
-        sizes = git(self.repo, "cat-file", "--batch-check=%(objectsize)", input_bytes=request).splitlines()
+        def request(paths):
+            return "".join(self.entries[p][1] + "\n" for p in paths).encode("ascii")
+
+        sizes = git(self.repo, "cat-file", "--batch-check=%(objectsize)", input_bytes=request(names)).splitlines()
         if len(sizes) != len(names) or not all(size.isdigit() for size in sizes):
-            raise Blocked("Could not verify repository guidance sizes")
+            raise Blocked("Could not verify Git object sizes")
+        if optional_bytes is not None:
+            selected = {}
+            for path, size in zip(names, sizes):
+                if int(size) <= min(optional_bytes, self.max_file):
+                    selected[path] = size
+                    optional_bytes -= int(size)
+            if not selected:
+                return
+            names, sizes = list(selected), list(selected.values())
         for path, size in zip(names, sizes):
             if int(size) > self.max_file:
                 raise Blocked(f"{path!r} exceeds the {self.max_file}-byte per-file context limit")
         if sum(map(int, sizes)) > 8_000_000:
             raise Blocked("Repository guidance exceeds the 8 MB scan limit")
-        batch = git(self.repo, "cat-file", "--batch", input_bytes=request)
+        batch = git(self.repo, "cat-file", "--batch", input_bytes=request(names))
         offset = 0
         for path, size in zip(names, sizes):
             header = self.entries[path][1].encode() + b" blob " + size + b"\n"
             if not batch.startswith(header, offset):
                 raise Blocked(f"Could not verify Git object for {path!r}")
             offset += len(header)
-            self._cache[path] = self._decode(path, batch[offset:offset + int(size)])
+            try:
+                self._cache[path] = self._decode(path, batch[offset:offset + int(size)])
+            except Blocked:
+                if optional_bytes is None:
+                    raise
             offset += int(size) + 1
+
+    def sample_text(self, names, max_bytes):
+        names = list(dict.fromkeys(names))
+        self.preload(names, optional_bytes=max_bytes)
+        result = {}
+        for path in names:
+            if path in self._cache:
+                length = len(self._cache[path].encode("utf-8"))
+                if length <= max_bytes:
+                    result[path] = self._cache[path]
+                    max_bytes -= length
+        return result
 
     def read(self, path, missing=False):
         if path in self._cache:
