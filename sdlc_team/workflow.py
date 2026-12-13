@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
 
-from . import protocol
+from . import protocol, qa
 from .checks import log_excerpt, verify
 from .common import (
     Blocked,
@@ -30,10 +30,17 @@ def fingerprint(value):
     return sha256(json.dumps(value, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def job_for_model(job):
+def job_for_plan(job):
     # Check environment values belong to the verification process only.
     checks = [{k: v for k, v in check.items() if k != "env"} for check in job["checks"]]
     return {**job, "checks": checks}
+
+
+def job_for_model(job):
+    public = job_for_plan(job)
+    for check in public["checks"]:
+        check.pop("qa", None)
+    return public
 
 
 def role_prompt(role, editor=False):
@@ -50,6 +57,7 @@ def export_agents(destination):
         "bug-hunter": "Proposes a focused defect fix and regression tests",
         "misc": "Proposes documentation, configuration, and tooling edits",
         "checker": "Independently reviews a candidate diff and verification evidence",
+        "qa": "Designs executable acceptance cases from requirements before implementation",
         "repair": "Proposes scoped repairs after checks or review find issues",
     }
     existing = [name for name in descriptions if (destination / f"sdlc-{name}.agent.md").exists()]
@@ -73,6 +81,7 @@ class Workflow:
         self.workers = workers
         self.repairs = repairs
         self.provider = None
+        self.qa_cases = None
         self.role_models = role_models or {}
         self.role_reasoning_effort = role_reasoning_effort or {}
         self.author = ("SDLC Team", "sdlc-team@localhost")
@@ -164,16 +173,20 @@ class Workflow:
                 if not isinstance(board, dict) or ("plan_sha256" in board and digest(previous) != board["plan_sha256"]):
                     raise Blocked("The saved plan no longer matches its board. Generate a fresh plan for approval")
             saved = read_json(previous)
-            fields(saved, ("base", "job", "tasks"), ("version", "job_hash"))
+            fields(saved, ("base", "job", "tasks"), ("version", "job_hash", "qa_cases"))
             version = saved.get("version", 1)
             if type(version) is not int or version not in (1, 2):
                 raise Blocked("Unsupported saved plan version")
             if "job_hash" in saved:
-                matches = saved["job_hash"] == fingerprint(self.job) and saved["job"] == job_for_model(self.job)
+                matches = saved["job_hash"] == fingerprint(self.job) and saved["job"] == job_for_plan(self.job)
             else:
                 matches = version == 1 and saved["job"] == self.job
             if saved["base"] != self.board["base"] or not matches:
                 raise Blocked("The saved plan is tied to a different base commit or normalized job")
+            if "qa" in self.job["checks"][-1]:
+                self.qa_cases = qa.validate_cases({"cases": saved.get("qa_cases")}, count)
+            elif "qa_cases" in saved:
+                raise Blocked("QA cases require an approved probe")
             return protocol.plan_tasks({"tasks": saved["tasks"]}, snapshot, self.job["write_paths"], documents,
                                        criteria_count=count if version == 2 else None)
         expanded_focus = expand_focus_patterns(self.job["focus"], sorted(snapshot.entries))
@@ -380,6 +393,56 @@ class Workflow:
             }
         raise Blocked("Repair did not produce edits or a blocker")
 
+    def design_qa(self, config):
+        self.stage("designing_tests")
+        payload = {"goal": self.job["goal"], "acceptance": self.job["acceptance"], "contract": config["contract"]}
+
+        def validate(response):
+            if "blocked" in response:
+                fields(response, ("blocked",))
+                return string(response["blocked"], 1000)
+            return qa.validate_cases(response, len(payload["acceptance"]))
+
+        cases = self.ask("qa", "qa-design", payload, validate)
+        if isinstance(cases, str):
+            raise Blocked(f"QA needs clarification. {cases}")
+        return cases
+
+    def test_mutations(self, record, attempt, mutations):
+        if not mutations:
+            return
+        self.stage("testing_mutations")
+        snapshot = self._snapshot(self.integration)
+        record["mutations"] = []
+        for index, mutation in enumerate(mutations, 1):
+            name = mutation["name"]
+            print(f"Testing mutation {name}", flush=True)
+            directory = self.run_dir / f"mutation-{attempt}-{index}"
+            directory.mkdir()
+            repo = directory / "source"
+            item = {"name": name, "status": "inconclusive"}
+            record["mutations"].append(item)
+            self.save()
+            try:
+                changes = qa.mutated_files(snapshot, mutation)
+            except Blocked as error:
+                raise Blocked(f"Cannot apply QA mutation {name!r}. Check the approved edit against the "
+                              f"candidate in {mutation['path']}. {error}") from error
+            clone(self.integration, repo, record["commit"], "qa-mutation", preserve_lfs=self.job.get("git_lfs"))
+            commit = commit_changes(repo, changes, f"QA mutation {index}", file_formats=snapshot.file_formats)
+            results = verify(repo, commit, directory, 1, qa.mutation_checks(self.job["checks"]),
+                             default_vs_dev_env=self.job.get("vs_dev_env"), preserve_lfs=self.job.get("git_lfs"),
+                             qa_cases=self.qa_cases)
+            item.update(commit=commit, proof=f"{directory.name}/proof-1/results.json",
+                        proof_sha256=digest(directory / "proof-1/results.json"))
+            caught = qa.detected_by(results, mutation)
+            item.update(status="detected" if caught else "survived", detected_by=caught)
+            self.save()
+            if not caught:
+                raise Blocked(f"Mutation {name!r} survived the assigned QA cases. Strengthen the test plan "
+                              "or review the mutation before accepting the candidate.")
+        self.stage("verifying")
+
     def verify_baseline(self, base):
         checks = self.job["checks"]
         last = max((n for n, check in enumerate(checks, 1)
@@ -412,9 +475,13 @@ class Workflow:
             raise Blocked("The target repo has uncommitted changes. Use a clean checkout of the intended base")
         clone(self.repo, self.integration, base, self.branch, preserve_lfs=self.job.get("git_lfs"))
         tasks = self.plan(self._snapshot(self.integration), previous)
+        config = self.job["checks"][-1].get("qa")
+        if config and not previous:
+            self.qa_cases = self.design_qa(config)
         write_json(self.run_dir / "plan.json", {
             "version": 2 if "covers" in tasks[0] else 1,
-            "base": base, "job": job_for_model(self.job), "job_hash": fingerprint(self.job), "tasks": tasks,
+            "base": base, "job": job_for_plan(self.job), "job_hash": fingerprint(self.job), "tasks": tasks,
+            **({"qa_cases": self.qa_cases} if self.qa_cases else {}),
         })
         self.write_plan_summary(tasks)
         self.board["plan_sha256"] = digest(self.run_dir / "plan.json")
@@ -440,7 +507,7 @@ class Workflow:
                               f"{self.limits['max_diff_bytes']:,} bytes. Split the job or raise limits.max_diff_bytes")
             results = verify(self.integration, commit, self.run_dir, attempt, self.job["checks"],
                              default_vs_dev_env=self.job.get("vs_dev_env"), preserve_lfs=self.job.get("git_lfs"),
-                             baseline_tests=baseline_tests)
+                             baseline_tests=baseline_tests, qa_cases=self.qa_cases)
             record = {"commit": commit, "proof": f"proof-{attempt}/results.json", "checks": results}
             self.board["attempts"].append(record)
             self.save()
@@ -449,6 +516,10 @@ class Workflow:
                 raise Blocked(f"Check {error['name']!r} could not verify the candidate. "
                               f"{error.get('detail', '')} See {error['log']}.")
             failed = [check["name"] for check in results if check["status"] != "pass"]
+            if results[-1].get("qa_results") and results[-1]["status"] == "fail":
+                mismatches = [case["id"] for case in results[-1]["qa_results"] if not case["matched"]]
+                raise Blocked(f"QA mismatch for {mismatches}. Compare the approved expectations to the actual "
+                              "outputs before changing the product or the tests.")
             if failed:
                 print("Review deferred until checks pass.", flush=True)
                 if attempt > self.repairs:
@@ -484,6 +555,9 @@ class Workflow:
             if prior_repairs:
                 repair_payload["prior_attempts"] = list(prior_repairs)
             if not failed:
+                if self.qa_cases:
+                    payload["qa_cases"] = self.qa_cases
+                    self.test_mutations(record, attempt, config.get("mutations", []))
                 print(f"Reviewing {commit[:8]}", flush=True)
                 review_payload = {**payload, "candidate_files": candidate_files}
                 if context_files:
@@ -543,6 +617,13 @@ class Workflow:
                 lines.append("  - Required tests include " + ", ".join(config["required"]))
             if config.get("baseline_failures"):
                 lines.append("  - These tests must fail on the base and pass after changes · " + ", ".join(config["baseline_failures"]))
+        if self.qa_cases:
+            lines.extend(["", "## Independent QA cases", ""])
+            for case in self.qa_cases:
+                lines.append(f"- Criterion {case['criterion']} · `{case['id']}` · "
+                             f"`{case['input']}` → `{case['expected']}`")
+            for mutation in self.job["checks"][-1]["qa"].get("mutations", []):
+                lines.append(f"- QA must detect **{mutation['name']}** in a separate copy of `{mutation['path']}`.")
         lines.extend(["", f"Base commit `{self.board['base']}`.", ""])
         write_text(self.run_dir / "plan.md", "\n".join(lines))
 
@@ -590,6 +671,8 @@ class Workflow:
                     verdict = f"[review {attempt['verdict']}]({attempt['review']})"
                 elif any(check["status"] != "pass" for check in attempt["checks"]):
                     verdict = "review deferred until checks pass"
+                elif any(item["status"] != "detected" for item in attempt.get("mutations", [])):
+                    verdict = "review deferred until QA detects the planned faults"
                 else:
                     verdict = "review pending"
                 lines.append(f"- `{attempt['commit'][:8]}` · {verdict} · [check results]({attempt['proof']})")
@@ -599,6 +682,16 @@ class Workflow:
                         tests = check["tests"]
                         lines.append(f"    - [Test report]({check['report']}) · {len(tests['passed'])} passed, "
                                      f"{len(tests['failed'])} failed")
+                    if "qa_results" in check:
+                        matched = sum(case["matched"] for case in check["qa_results"])
+                        lines.append(f"    - {matched} of {len(check['qa_results'])} independent QA cases matched")
+                for mutation in attempt.get("mutations", []):
+                    line = f"  - {mutation['name']} · {mutation['status']}"
+                    if mutation.get("detected_by"):
+                        line += " by " + ", ".join(mutation["detected_by"])
+                    if "proof" in mutation:
+                        line += f" · [mutation evidence]({mutation['proof']})"
+                    lines.append(line)
             lines.append("")
         if board["status"] == "ready_for_human_review":
             lines.extend(["[Pull request draft](pull-request.md)", ""])
@@ -623,6 +716,10 @@ class Workflow:
             lines.append(f"- {check['name']} passed with exit code `{check['exit_code']}`. Local log `{check['log']}`")
             if "tests" in check:
                 lines.append(f"  - CTest recorded {len(check['tests']['passed'])} passing tests in `{check['report']}`.")
+            if "qa_results" in check:
+                lines.append(f"  - All {len(check['qa_results'])} independent QA cases matched their approved outputs.")
+        for mutation in record.get("mutations", []):
+            lines.append(f"- QA detected **{mutation['name']}** with {', '.join(mutation['detected_by'])}.")
         for check in self.board.get("baseline", {}).get("checks", []):
             failed = check.get("tests", {}).get("failed", [])
             if failed:

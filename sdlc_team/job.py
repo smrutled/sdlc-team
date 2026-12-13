@@ -13,6 +13,7 @@ from .common import (
     strings,
 )
 from .evidence import validate_ctest
+from .qa import validate_config
 from .repository import DEFAULT_MAX_CONTEXT, DEFAULT_MAX_FILE, DEFAULT_MAX_INVENTORY
 from .toolchain import VS_ARCH_ALIASES
 
@@ -215,6 +216,9 @@ def load_job(config_path, ticket_path, *, ticket_markdown=None, project_profile=
     job["documents"] = documents
 
     validate_checks(job.get("checks"))
+    for mutation in job["checks"][-1].get("qa", {}).get("mutations", []):
+        if mutation["criterion"] > len(job["acceptance"]) or not match_path(mutation["path"], job["write_paths"]):
+            raise Blocked("Each QA mutation must reference an approved write path and an existing criterion")
     return job
 
 
@@ -230,11 +234,15 @@ def validate_checks(check_config):
     names = set()
     reports = set()
     for check in check_config:
-        fields(check, ("name", "argv"), ("timeout", "cwd", "env", "vs_dev_env", "continue_on_fail", "ctest"))
+        fields(check, ("name", "argv"), ("timeout", "cwd", "env", "vs_dev_env", "continue_on_fail", "ctest", "qa"))
         name = string(check["name"], 60)
         if name in names or not strings(check["argv"], 40, 1500):
             raise Blocked("Each check needs a unique name and non-empty argv")
         names.add(name)
+        if "qa" in check:
+            if check is not check_config[-1] or "ctest" in check:
+                raise Blocked("The independent QA probe must be the last check and separate from CTest")
+            validate_config(check["qa"])
         if "ctest" in check:
             validate_ctest(check["ctest"], check["argv"])
             report = check["ctest"]["report"].casefold()

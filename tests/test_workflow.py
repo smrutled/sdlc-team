@@ -365,7 +365,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("rules.md", job["documents"])
         agents = self.root / "agents"
         export_agents(agents)
-        self.assertEqual(len(list(agents.glob("*.agent.md"))), 6)
+        self.assertEqual(len(list(agents.glob("*.agent.md"))), 7)
         for profile in agents.glob("*.agent.md"):
             bundled = root / "com.github.copilot" / "agents" / profile.name
             self.assertEqual(profile.read_text(encoding="utf-8"), bundled.read_text(encoding="utf-8"))

@@ -7,7 +7,7 @@ from .providers import local_endpoints, validate_copilot_model, validate_copilot
 
 TOOLKIT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SETTINGS = TOOLKIT_ROOT / ".sdlc-settings.local.json"
-MODEL_ROLES = WORKERS | {"chief", "checker", "repair"}
+MODEL_ROLES = WORKERS | {"chief", "checker", "repair", "qa"}
 
 
 def validate_role_models(models, provider):

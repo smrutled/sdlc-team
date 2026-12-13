@@ -12,3 +12,5 @@ ctest --test-dir build --no-tests=error --output-on-failure
 ```
 
 Enter a direction or a sequence with W, A, S and D. Press Enter to sail. Use U to undo, R to restart this chart and Q to quit. The first light is south of your starting point.
+
+The build also produces `qa_probe` for automated checks. Send one route per line using lowercase `a`, `d`, `w`, `u` and `r`. Each route starts in a fresh straight channel at x=1 with two lights. The program prints the final x position, remaining lights and move count. For example, `ddu` glides right, hits the wall and undoes the glide. The result should be `1,2,0` because the blocked move adds nothing to history.

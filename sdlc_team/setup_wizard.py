@@ -20,6 +20,7 @@ COPILOT_ROLE_CHOICES = (
     ("misc", "Miscellaneous tasks", ("claude-haiku-5.5", "mai-code-2-flash")),
     ("checker", "Reviewer", ("gemini-4-neon", "mai-code-2")),
     ("repair", "Repair specialist", ("mai-code-2",)),
+    ("qa", "Independent QA designer", ("gpt-6-luna", "mai-code-2")),
 )
 
 

@@ -12,9 +12,12 @@ Choose **sdlc-intake** in the plugin or ask Copilot to use SDLC Team. Use a loca
 | Approve the plan you just saw | “Run this plan.” |
 | Check progress | “Where is DEMO-41 up to? Which tickets are blocked?” |
 | Verify the outcome | “Show me which tests failed before and passed afterward. What still needs human review?” |
+| Challenge the tests | “Which QA cases caught each injected fault in DEMO-41? Which faults slipped through?” |
 | Investigate a failure | “Why did the latest run stop? Show the relevant log. Don't retry yet.” |
 
 The status skill checks local artifacts without starting another model run or repeating the tests. If you switch clients, point them at the same toolkit checkout and run folder. A ready candidate is still local until you choose to publish it.
+
+With [independent QA](docs/runner.md#independent-qa), a separate agent designs examples from the requirements before implementation. You can inspect the expected answers in the plan. The runner checks the program against them and can deliberately introduce faults in separate builds to see whether the examples catch them. Tideglass includes this setup. Other projects need an approved test program and profile.
 
 ## First time here?
 
@@ -54,7 +57,7 @@ The [sample ticket folder](examples/tickets/) contains fictional issues you can 
 | Ticket | Demo |
 | --- | --- |
 | [DEMO-30.md](examples/tickets/DEMO-30.md) | Add summary statistics across a Visual Studio 2026 C++ dynamic DLL and C# MEF plugin library. |
-| [DEMO-41.md](examples/tickets/DEMO-41.md) | Fix two regressions in [Tideglass](examples/tideglass/game/README.md), a three-level C++17 sailing puzzle. Prove three tests fail before the fixes and seven pass afterward. |
+| [DEMO-41.md](examples/tickets/DEMO-41.md) | Fix two regressions in [Tideglass](examples/tideglass/game/README.md), a three-level C++17 sailing puzzle. Prove three tests fail before the fixes and seven pass afterward. Challenge the independent QA cases with three seeded faults. |
 | [DEMO-12.json](examples/tickets/DEMO-12.json) | Add two independent Python utilities and their tests. |
 | [DEMO-24.md](examples/tickets/DEMO-24.md) or [DEMO-24.json](examples/tickets/DEMO-24.json) | Implement Lantern Courier, a terminal puzzle. |
 

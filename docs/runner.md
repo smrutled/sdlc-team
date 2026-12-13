@@ -11,12 +11,13 @@ For chat setup, start with [the quick start](../README.md). Run commands in this
 | Role | Responsibility |
 | --- | --- |
 | CHIEF | Reads the issue and supporting documents, then creates dependency-ordered tickets with acceptance criteria and specific file paths. |
+| QA | Designs acceptance cases from the goal, criteria and an approved test contract when a QA probe is configured. |
 | FEATURE_DEV, BUG_HUNTER, MISC | Propose scoped changes as separate model calls with their own ticket and file context. Independent tickets can run in parallel. Dependents also receive their prerequisites' resulting files. |
 | CHECKER | Reviews the committed candidate against the issue, current source, diff, and check evidence in a fresh model call. |
 | Repair specialist | Addresses concrete check failures or review findings within the plan's allowed paths, subject to a retry budget. |
 | Runner | Owns the board, validates proposals, commits in the isolated clone, runs operator-configured commands, and prepares the handoff. |
 
-The model never supplies the commands the runner executes. The runner verifies the candidate commit in a fresh clone. It sends failures straight to the repair specialist when the repair budget allows and requests independent review once every required check exits zero. A review finding can also trigger a repair. Each repair creates a new commit and starts a fresh verification round. A task's `done` state means checks and independent review passed and the change is awaiting human review.
+The model never supplies the commands the runner executes. The runner verifies the candidate commit in a fresh clone. It can send ordinary test failures to the repair specialist within budget. Inconclusive checks, independent QA mismatches and surviving mutations block the run for investigation. All required checks must pass before independent review. A review finding can also trigger a repair. Each repair creates a new commit and starts a fresh verification round. A task's `done` state means checks and independent review passed and the change is awaiting human review.
 
 ### Trace requirements through a run
 
@@ -66,7 +67,7 @@ Set `SDLC_TEAM_HOME` to the toolkit's absolute path. From the toolkit root, run 
 - Choose `sdlc-intake` or ask Copilot to use `sdlc-run`. Either path uses the runner to create a plan and can use your existing ticket connector for intake. The chat workflow pauses before implementation until the operator approves the plan.
 - Ask Copilot to use `sdlc-pdf-intake` when starting from a PDF ticket or specification; install `python -m pip install -r requirements-pdf.txt` (Microsoft MarkItDown + `pypdf`) for full PDF-to-Markdown conversion.
 - Ask Copilot to use `sdlc-handoff` to verify and present a completed candidate or, when explicitly authorized, submit it through your configured Git host MCP tool.
-- Use `/agent` or ask the main Copilot agent to delegate a scoped task to `sdlc-chief`, `sdlc-feature-dev`, `sdlc-bug-hunter`, `sdlc-misc`, `sdlc-checker`, or `sdlc-repair`. These native profiles accept the inputs described in their prompts and return proposals. To deploy just the profiles in a repo, run `python -m sdlc_team export-agents ../app/.github/agents`.
+- Use `/agent` or ask the main Copilot agent to delegate a scoped task to `sdlc-chief`, `sdlc-qa`, `sdlc-feature-dev`, `sdlc-bug-hunter`, `sdlc-misc`, `sdlc-checker`, or `sdlc-repair`. These native profiles accept the inputs described in their prompts and return proposals. To deploy just the profiles in a repo, run `python -m sdlc_team export-agents ../app/.github/agents`.
 
 Direct delegation to a native profile follows Copilot's custom-agent configuration. In the CLI, an explicit per-call model takes precedence over the user's `subagents` settings and the `.agent.md` model field. A parent session using server-selected Auto can cause a subagent to inherit the session model. [Copilot CLI model precedence and custom agent fields](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference#custom-agent-frontmatter-fields)
 
@@ -101,6 +102,18 @@ For CMake 3.21 or newer, add `--no-tests=error` and `--output-junit` to an appro
 For a reproducible defect, set `ctest.baseline_failures` to the exact names that should fail before the fix. After plan approval the runner runs the approved checks through the last such suite in a separate unmodified checkout. An unexpected result stops the run before implementation. Every baseline case must appear and pass in the candidate. Omit this setting for changes without a known failing test. The [C# and C++ desktop example](../examples/desktop/project-profile.json) requires the native loader test without assuming the base builds.
 
 Hold acceptance tests and their CMake definitions outside the write scope. These checks catch mistakes and missing evidence. A process running under your account can still alter files or fabricate output. Run untrusted candidates on isolated infrastructure.
+
+### Independent QA
+
+Use the [Tideglass profile](../examples/tideglass/project-profile.json) and its [C++ probe](../examples/tideglass/game/tests/probe.cpp) as a working example. This feature is optional. Existing profiles without a final `qa` check use the usual checks and review.
+
+1. Put a deterministic test program outside the workers' edit scope. Add it as the final check, with approved `argv` and a `qa.contract` describing the inputs, rules, starting state and exact output format. Treat inputs as data. Never evaluate them as code or commands.
+2. During planning, the `qa` role receives the goal, acceptance criteria and contract. Its separate call receives no implementation, worker replies or mutation list. It may propose 1–32 distinct input lines with expected answers and must cover every numbered criterion. Review the examples in `plan.md` before approving. They are saved in `plan.json` and reused on resume. Implementation workers do not receive the cases.
+3. The runner sends only the inputs to the probe on standard input. For each line, reset state and print one exact UTF-8 answer on standard output in order. Each input and answer is a nonempty printable line of at most 500 characters. The runner accepts up to 64 KiB of output. Use standard error for diagnostics. A wrong answer on the candidate blocks review so a person can check both the code and the expected result.
+4. Optionally define up to six faults in `qa.mutations`. Each needs a unique `name`, a one-based `criterion`, an approved source `path`, a unique matching snippet `old` and its replacement `text`. The runner applies each change separately to the passing candidate in a disposable clone. It repeats every check except those with a `ctest` object, so budget for extra builds. The original candidate stays intact.
+5. Only a normal probe exit and a wrong answer in a case assigned to the fault's criterion count as detection. A missing edit anchor, build failure, crash or malformed response is inconclusive. A surviving fault means the assigned cases missed it. Both outcomes stop the run at the first such fault. Review the test design before approving a revised plan.
+
+Keep the `mutation-*` folders alongside the candidate. The report checks each mutation against the candidate commit and scores the saved outputs again. Ask Copilot “Which cases caught each fault?” Detection applies only to the selected examples and faults. The runner cannot prove the contract is correct or prevent arbitrary code running under your account from fabricating evidence.
 
 ### Connect an existing ticket MCP server
 

@@ -63,12 +63,13 @@ class SetupWizardTests(unittest.TestCase):
         with (patch("sdlc_team.setup_wizard.find_copilot", return_value="copilot.exe"),
               patch("sdlc_team.setup_wizard.copilot_models", return_value=available) as models):
             self.assertEqual(self.run_wizard([
-                "1", "n", "4", "2", "", "4", "0", "0", "", "1", "n", "1", "n", "y", "n",
+                "1", "n", "4", "2", "", "4", "0", "0", "", "1", "4", "n", "1", "n", "y", "n",
             ]), 0)
         saved = read_settings(self.settings)
         self.assertEqual(saved["model"], "mai-code-2")
         self.assertEqual(saved["role_models"], {
             "chief": "mai-code-2", "feature-dev": "another-model", "checker": "gemini-4-neon", "repair": "auto",
+            "qa": "another-model",
         })
         models.assert_called_once_with("copilot.exe")
 

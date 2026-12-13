@@ -1,5 +1,6 @@
 """Read-only run discovery and evidence checks for Copilot chat."""
 
+from . import qa
 from .checks import log_excerpt
 from .common import Blocked, read_json
 from .evidence import check_ctest, digest
@@ -28,7 +29,7 @@ def recent_runs(root, issue=None):
     return rows
 
 
-def _proof(root, number, record, commit, checks, previous):
+def _proof(root, number, record, commit, checks, previous, *, cases=None, mutant=False):
     directory = root / f"proof-{number}"
     proof = read_json(directory / "results.json")
     if (not commit or record["commit"] != commit or proof["commit"] != commit
@@ -42,6 +43,13 @@ def _proof(root, number, record, commit, checks, previous):
         if "log_sha256" in result and digest(log) != result["log_sha256"]:
             raise Blocked(f"Check log changed for {check['name']}")
         config = check.get("ctest")
+        if "qa" in check:
+            observed = qa.score(cases, log)
+            matched = all(case["matched"] for case in observed)
+            if (observed != result["qa_results"] or type(result["exit_code"]) is not int or result["exit_code"] != 0
+                    or result["status"] != ("pass" if matched else "fail") or not (matched or mutant)):
+                raise Blocked("Independent QA output does not match recorded results")
+            continue
         expected = number == 0 and bool(config and config.get("baseline_failures"))
         if (result["status"] != ("expected_failure" if expected else "pass")
                 or type(result["exit_code"]) is not int or bool(result["exit_code"]) != expected):
@@ -55,6 +63,33 @@ def _proof(root, number, record, commit, checks, previous):
                 raise Blocked(f"CTest evidence changed for {check['name']}")
             if number == 0:
                 previous[check["name"]] = observed["tests"]["passed"] + observed["tests"]["failed"]
+
+
+def _mutations(root, attempt, record, snapshot, checks, cases):
+    mutations = checks[-1]["qa"].get("mutations", [])
+    items = record.get("mutations", [])
+    if len(mutations) != len(items):
+        raise Blocked("Missing mutation evidence")
+    for index, (mutation, item) in enumerate(zip(mutations, items), 1):
+        directory = root / f"mutation-{attempt}-{index}"
+        source = directory / "source"
+        path = mutation["path"]
+        commit = item["commit"]
+        proof_path = directory / "proof-1/results.json"
+        if (item["name"] != mutation["name"] or item["status"] != "detected"
+                or item["proof"] != proof_path.relative_to(root).as_posix()
+                or head(source) != commit or digest(proof_path) != item["proof_sha256"]
+                or git(source, "rev-parse", "HEAD^").decode().strip() != record["commit"]
+                or git(source, "diff", "--name-only", "-z", "HEAD^", "HEAD") != path.encode() + b"\0"):
+            raise Blocked("Mutation evidence does not match the candidate")
+        actual = Snapshot(source, max_file=snapshot.max_file).read(path)
+        if actual != qa.mutated_files(snapshot, mutation)[path]:
+            raise Blocked("Mutated source differs from the approved change")
+        proof = read_json(proof_path)
+        _proof(directory, 1, proof, commit, qa.mutation_checks(checks), {}, cases=cases, mutant=True)
+        caught = qa.detected_by(proof["checks"], mutation)
+        if not caught or caught != item["detected_by"]:
+            raise Blocked(f"Mutation detection unsupported for {mutation['name']}")
 
 
 def check_ready_evidence(root, board):
@@ -89,12 +124,19 @@ def check_ready_evidence(root, board):
     previous = {}
     if baseline:
         _proof(root, 0, board["baseline"], base, checks[:baseline], previous)
-    _proof(root, number, last, candidate, checks, previous)
+    cases = None
+    if "qa" in checks[-1]:
+        cases = qa.validate_cases({"cases": plan["qa_cases"]}, len(job["acceptance"]))
+    elif "qa_cases" in plan or "mutations" in last or any("qa_results" in c for c in last["checks"]):
+        raise Blocked("Independent QA evidence without an approved probe")
+    _proof(root, number, last, candidate, checks, previous, cases=cases)
     verdict = read_json(root / last["review"])
     if verdict["verdict"] != "pass":
         raise Blocked("Final review did not pass")
     limits = validate_limits(job.get("limits"))
     snapshot = Snapshot(repo, max_file=limits["max_file_bytes"])
+    if cases:
+        _mutations(root, number, last, snapshot, checks, cases)
     sources = {entry["source"][5:] for entry in verdict.get("coverage", []) if entry["source"].startswith("file:")}
     logs = [{**check, "output_tail": log_excerpt(root / check["log"], limit=limits["max_log_bytes"])}
             for check in last["checks"]]
@@ -102,7 +144,7 @@ def check_ready_evidence(root, board):
                      "candidate_files": {name: snapshot.read(name) for name in sources}})
     changed = git(repo, "diff", "--name-only", "-z", base, candidate).decode("utf-8").split("\0")
     return {"changed_files": [name for name in changed if name], "reviewer_assessments": verdict["coverage"],
-            "criteria": job["acceptance"], "evidence_checked": True}
+            "criteria": job["acceptance"], "qa_cases": cases, "evidence_checked": True}
 
 
 def run_report(root):
@@ -116,6 +158,13 @@ def run_report(root):
                 result[key] = board[key]
         if board["attempts"]:
             result["last_attempt"] = board["attempts"][-1]
+        if "plan_sha256" in board:
+            if digest(root / "plan.json") != board["plan_sha256"]:
+                raise Blocked("Saved plan no longer matches its board")
+            plan = read_json(root / "plan.json")
+            if "qa_cases" in plan:
+                result["qa_cases"] = plan["qa_cases"]
+                result["planned_mutations"] = [m["name"] for m in plan["job"]["checks"][-1]["qa"].get("mutations", [])]
         if board["status"] == "ready_for_human_review":
             result.update(check_ready_evidence(root, board))
         return result

@@ -2,6 +2,7 @@
   "provider": "copilot",
   "model": "auto",
   "role_models": {
+    "qa": "gpt-6-luna",
     "chief": "gpt-6-luna",
     "feature-dev": "mai-code-2-flash",
     "bug-hunter": "gpt-6-luna",
