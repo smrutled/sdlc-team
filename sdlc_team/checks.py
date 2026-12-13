@@ -135,7 +135,7 @@ def verify(integration, commit, run_dir, attempt, checks, *, default_vs_dev_env=
                     process.kill()
                     process.wait()
                     detail = f"Check timed out after {check['timeout']}s"
-                    result.update(status="fail", detail=detail)
+                    result.update(status="error", detail=detail)
                     stream.write(f"\n{detail} (possible deadlock, infinite loop, or blocking I/O hang).\n".encode("utf-8", "replace"))
                 else:
                     result.update(exit_code=returncode, status="pass" if returncode == 0 else "fail")

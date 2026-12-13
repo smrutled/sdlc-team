@@ -138,6 +138,28 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse((workflow.run_dir / "repair-1.json").exists())
         self.assertFalse((workflow.run_dir / "review-1.json").exists())
 
+    def test_check_timeout_cannot_trigger_product_edits(self):
+        workflow = self.workflow("timeout", ScriptedModel(True), repairs=1)
+        workflow.job["checks"][0].update(argv=["{python}", "-c", "import time; time.sleep(10)"], timeout=1)
+        with self.assertRaisesRegex(Blocked, "timed out"):
+            workflow.execute()
+        self.assertEqual(workflow.board["attempts"][0]["checks"][0]["status"], "error")
+        self.assertFalse((workflow.run_dir / "repair-1.json").exists())
+
+    def test_truncation_does_not_persist_private_reasoning(self):
+        class Model:
+            def complete(self, role, payload, **options):
+                if not options:
+                    raise TruncatedReply(None, reasoning="private trace")
+                return '{"ok":true}'
+
+        run = self.workflow("truncated", Model())
+        run.board["provider"] = "local"
+        self.assertTrue(run.ask("chief", "sample", {}, lambda value: value["ok"]))
+        diagnostic = (run.run_dir / "invalid-sample-1.txt").read_text("utf-8")
+        self.assertIn("exhausted budget", diagnostic)
+        self.assertNotIn("private trace", diagnostic)
+
     def test_review_findings_can_still_trigger_a_repair(self):
         class ReviewRepairModel(ScriptedModel):
             def complete(self, role, payload):

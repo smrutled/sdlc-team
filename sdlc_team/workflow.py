@@ -126,8 +126,8 @@ class Workflow:
                     raw = reply
             except TruncatedReply as error:
                 raw = error.content
-                if not raw and getattr(error, "reasoning", ""):
-                    raw = f"[Reasoning exhausted output budget; usage={getattr(error, 'usage', {})}]\n{error.reasoning[-4000:]}"
+                if not raw and error.used_reasoning:
+                    raw = str(error)
                 failure = error
                 hint = "Fit the whole JSON response within the output budget. Use the shortest complete answer."
                 if editor:
@@ -135,7 +135,7 @@ class Workflow:
                 if role == "repair":
                     hint += " If multiple files need large rewrites, fix the core or header files first and let the next repair attempt handle the rest."
                 # On local reasoning models that exhausted budget (either before emitting JSON or while thinking consumed the budget), disable thinking on retry.
-                if self.board.get("provider") == "local" and (not error.content.strip() or getattr(error, "reasoning", "")):
+                if self.board.get("provider") == "local" and (not error.content.strip() or error.used_reasoning):
                     call_options["reasoning_effort"] = "none"
             else:
                 try:

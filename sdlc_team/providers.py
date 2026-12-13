@@ -29,12 +29,11 @@ class Completion:
 class TruncatedReply(Blocked):
     def __init__(self, content, *, reasoning="", usage=None):
         detail = "The model reached its output limit before finishing the JSON response"
-        if not (content or "").strip() and reasoning:
+        if (not isinstance(content, str) or not content.strip()) and reasoning:
             detail += " (exhausted budget during reasoning before emitting JSON)"
         super().__init__(detail)
         self.content = content if isinstance(content, str) else ""
-        self.reasoning = reasoning if isinstance(reasoning, str) else ""
-        self.usage = usage if isinstance(usage, dict) else {}
+        self.used_reasoning = bool(reasoning)
 
 
 def _unique_fields(pairs):
@@ -210,7 +209,7 @@ class LocalModel:
                 raise Blocked(f"Local model did not return complete text (finish reason: {reason!r})")
             reported = data.get("model")
             return Completion(content, reported if isinstance(reported, str) else None)
-        except (KeyError, IndexError, TypeError) as error:
+        except (KeyError, IndexError, TypeError, AttributeError) as error:
             raise Blocked(f"Local model returned an invalid completion from {url}") from error
 
 
