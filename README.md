@@ -2,23 +2,34 @@
 
 Tell GitHub Copilot what you want to change. The team proposes a plan, waits for you to approve it, then works in a separate copy of the project. You get the changes, test results and a review to check before publishing.
 
-## Start here on Windows
+## Start from Git
 
-1. **First time only**, double-click [Setup SDLC Team.cmd](Setup%20SDLC%20Team.cmd) in the folder IT gave you. If the local checks pass, press **Enter** to finish. You can skip the model settings. If a line starts with **FIX**, see [Get help](#get-help).
-2. **Everyday use**, double-click [Start SDLC Team.cmd](Start%20SDLC%20Team.cmd). Sign in with your work account if prompted. This opens Copilot with the team already selected.
-3. **Type one message.** A good first try is a practice project that uses no company files.
+You need Git, Python 3.12 or newer and the standalone GitHub Copilot CLI. Use your usual Copilot sign-in. The core team runs directly from this folder. There is no installer, package restore or required setup wizard.
+
+1. **Clone this repository** into its own folder. In VS Code, press **Ctrl+Shift+P**, choose **Git: Clone**, paste the repository URL and open the resulting folder. If you already have a clone, use it.
+2. **Open the team** using any one of the options below.
+3. **Type “Help me get started”** or paste the sample request.
+
+| Where you work | How to open SDLC Team |
+| --- | --- |
+| Windows | Double-click **[Start SDLC Team.cmd](Start%20SDLC%20Team.cmd)** in File Explorer. It loads the plugin from this clone and selects the intake agent. |
+| VS Code | Open the cloned **sdlc-team** folder. In Copilot Chat select **SDLC Team** in the agent picker. If it is missing, ask the main agent to follow this folder's `AGENTS.md`. |
+| GitHub Copilot app | Open the clone as a local folder, choose **This computer** and ask Copilot to use SDLC Team from this folder. |
+| macOS or Linux | In the cloned folder run `python3 -m sdlc_team chat`. |
 
 > Plan the C++ game sample DEMO-41. Explain what is broken and how you will test the fixes. Wait for me to approve.
+
+This sample uses a disposable project. Building it needs Visual Studio C++ tools, CMake and Ninja on Windows. For a Python-only sample, ask for **DEMO-12** instead.
 
 Check the proposed files and tests. Say **Run this plan** to proceed, or describe what you want changed. When it finishes, ask **What passed, what failed, and what still needs a person to check?**
 
 ## Use your own project
 
-Choose **2** in Setup to remember your project, then paste its folder path. Select **Yes** for a test profile only if your project owner approved this version. It contains commands that can run on your computer. If unsure, press Enter to save just the folder for a new project. If a previously saved profile changes, have the owner check it before saving again.
+You can keep your product open in a separate window. Paste its folder path in chat, or double-click **[Setup SDLC Team.cmd](Setup%20SDLC%20Team.cmd)** and choose **2** to remember one project. Select **Yes** for a test profile only if your project owner approved this version. It contains commands that can run on your computer. If unsure, press Enter to save just the folder for a new project. If a previously saved profile changes, have the owner check it before saving again.
 
-Describe a change in your own words, attach an approved ticket, or give a ticket ID if your team has connected the tracker. You can also paste the folder path in chat instead of saving it.
+Describe a change in your own words, attach an approved ticket, or give a ticket ID if your team has connected the tracker.
 
-> In my saved project, add a way to reopen a saved message. If the file is invalid, keep the current message open and explain the error. Show me the plan first.
+> In `C:\Projects\my-app`, add a way to reopen a saved message. If the file is invalid, keep the current message open and explain the error. Show me the plan first.
 
 Use approved work material only. Planning can send ticket text, documents and project context to Copilot. Never paste passwords, tokens or real customer records. If a permission prompt is unclear, stop and ask your team lead.
 
@@ -35,12 +46,11 @@ Use approved work material only. Planning can send ticket text, documents and pr
 
 A status lookup checks the saved evidence. It does not rerun tests. A result marked **ready for human review** is still local. Review the diff before anyone publishes it.
 
-## Already using Copilot Chat?
+## Update or customize
 
-- **VS Code** — Open your project, start a Copilot chat and select **sdlc-intake**. If IT permits local plugins, press **Ctrl+Shift+P**, select **Chat: Install Plugin from Source**, choose the SDLC Team folder and start a new chat. [VS Code instructions](https://code.visualstudio.com/docs/agent-customization/agent-plugins#_install-a-plugin-from-source)
-- **GitHub Copilot app** — Use the company plugin from **Customize**. Start a local session on **This computer** and select **sdlc-intake**. [Copilot app instructions](https://docs.github.com/en/copilot/how-tos/github-copilot-app/customize-github-copilot-app)
-- **Visual Studio** — Keep your solution open and use **Start SDLC Team.cmd** alongside it.
-- **macOS or Linux** — From the toolkit folder, run `python3 -m sdlc_team setup` once, then `python3 -m sdlc_team chat`.
+Close the team, pull the latest changes in the same clone and reopen it. From a terminal in the clone, use `git pull --ff-only` if your branch tracks a remote. Your saved preferences and previous results stay local.
+
+**Setup SDLC Team.cmd** is optional. It checks prerequisites and offers project and model preferences. On macOS and Linux use `python3 -m sdlc_team setup`. To use the plugin in a separate VS Code workspace, see [plugin options](docs/runner.md#interactive-plugin-and-individual-agents).
 
 ## Get help
 
@@ -48,7 +58,7 @@ A status lookup checks the saved evidence. It does not rerun tests. A result mar
 | --- | --- |
 | FIX PYTHON, GIT, CLI, PLUGIN or TOOLS | Give IT the code and the missing tool name. |
 | FIX PROJECT, PROFILE or CHANGED | Ask the project owner to confirm the checkout, test commands and permitted files. |
-| FIX PROVIDER or SETTINGS | Open Setup and choose **3** for advanced settings. Use your work Copilot account. |
+| FIX SETTINGS | Open Setup and choose **3** for advanced settings. Use your work Copilot account. |
 | FIX STORAGE or LOCATION | Ask IT for a private, writable data folder outside the project. |
 | Plugin missing or blocked | Ask IT whether the team plugin and Copilot CLI are approved. Leave managed permissions in place. |
 
@@ -67,4 +77,4 @@ Each sample uses a disposable project. No ticket tracker or Git host connection 
 
 ## For project owners and IT
 
-Start with the [corporate rollout guide](docs/rollout.md). See the [runner guide](docs/runner.md) for [model assignments](docs/runner.md#choose-a-model-for-each-role), [independent QA](docs/runner.md#independent-qa), build profiles, interactive checks and automation.
+See [how to prepare a project](docs/rollout.md). See the [runner guide](docs/runner.md) for [model assignments](docs/runner.md#choose-a-model-for-each-role), [independent QA](docs/runner.md#independent-qa), build profiles, interactive checks and automation.

@@ -9,7 +9,7 @@ from .common import Blocked, read_json
 from .job import load_job
 from .providers import CopilotModel, LocalModel
 from .repository import project_root
-from .settings import apply_settings, default_runs, default_settings, work_only
+from .settings import apply_settings, default_runs, default_settings
 from .workflow import Workflow, export_agents
 
 
@@ -109,12 +109,6 @@ def main():
 
             mcp_command(args)
             return 0
-        if work_only():
-            if args.settings is None and default_settings().is_file():
-                args.settings = default_settings()
-            if not (args.plan_only or args.use_plan or args.resume):
-                raise Blocked("Work-only mode requires a plan. Start with --plan-only and review it in chat "
-                              "before using --use-plan or --resume.")
         explicit_repo = args.repo is not None
         if explicit_repo:
             args.repo = project_root(args.repo.resolve())

@@ -1,8 +1,10 @@
 import io
 import os
+import re
+import shutil
+import subprocess
 import tempfile
 import unittest
-from argparse import Namespace
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -12,7 +14,7 @@ from sdlc_team.__main__ import main
 from sdlc_team.common import Blocked, read_json, write_json
 from sdlc_team.doctor import doctor
 from sdlc_team.repository import git
-from sdlc_team.settings import apply_settings, default_runs, default_settings, read_settings
+from sdlc_team.settings import default_runs, default_settings, read_settings
 from sdlc_team.setup_wizard import setup_wizard, start_chat
 
 
@@ -23,7 +25,7 @@ class OnboardingTests(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         # Avoid clearing and restoring unrelated Windows process variables with empty values.
         self.enterContext(patch.object(os, "environ", {**os.environ,
-            "SDLC_TEAM_DATA": str(self.root / "Per user"), "SDLC_TEAM_WORK_ONLY": "0",
+            "SDLC_TEAM_DATA": str(self.root / "Per user"),
         }))
         self.settings = default_settings()
         self.output = self.enterContext(redirect_stdout(io.StringIO()))
@@ -54,6 +56,33 @@ class OnboardingTests(unittest.TestCase):
             catalog.assert_not_called()
         self.assertFalse(self.settings.parent.exists())
         self.assertIn("Help me get started", self.output.getvalue())
+
+    def test_repo_agent_links_to_bundled_intake_and_skills(self):
+        root = Path(__file__).resolve().parents[1]
+        agent = root / ".github/agents/sdlc-team.agent.md"
+        body = agent.read_text(encoding="utf-8")
+        self.assertIn("name: SDLC Team", body)
+        links = {(agent.parent / path).resolve() for path in re.findall(r"\]\(([^)]+)\)", body)}
+        self.assertIn(root / "com.github.copilot/agents/sdlc-intake.agent.md", links)
+        for name in ("sdlc-run", "sdlc-status", "sdlc-handoff"):
+            self.assertIn(root / "skills" / name / "SKILL.md", links)
+        self.assertTrue(all(link.is_file() for link in links))
+
+    @unittest.skipUnless(os.name == "nt", "Windows command scripts")
+    def test_windows_shortcuts_load_from_a_path_with_spaces_without_settings(self):
+        source = Path(__file__).resolve().parents[1]
+        repo = self.root / "R&D Team"
+        shutil.copytree(source / "sdlc_team", repo / "sdlc_team", ignore=shutil.ignore_patterns("__pycache__"))
+        (repo / "tools").mkdir()
+        shutil.copy2(source / "tools/run-python.cmd", repo / "tools")
+        for script, command in (("Start SDLC Team.cmd", "chat"), ("Setup SDLC Team.cmd", "setup")):
+            shutil.copy2(source / script, repo)
+            result = subprocess.run(["cmd.exe", "/d", "/c", "call", str(repo / script), "--help"], cwd=self.root,
+                                    input="\n", text=True, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(f" {command} ", result.stdout)
+        self.assertFalse((repo / ".sdlc-settings.local.json").exists())
+        self.assertFalse((repo / ".sdlc-runs").exists())
 
     def test_doctor_detects_native_and_managed_projects_without_disclosing_inputs(self):
         self.project()
@@ -117,22 +146,6 @@ class OnboardingTests(unittest.TestCase):
         self.assertEqual(self.setup("2", "", "y", ""), 0)
         self.assertNotEqual(read_settings(self.settings)["project_profile_sha256"], saved["project_profile_sha256"])
 
-    def test_work_only_rejects_saved_and_explicit_local_providers(self):
-        os.environ["SDLC_TEAM_WORK_ONLY"] = "1"
-        self.settings.parent.mkdir()
-        write_json(self.settings, {"provider": "local", "endpoint": "http://localhost/v1", "model": "test"})
-        for provider in (None, "local"):
-            with self.assertRaisesRegex(Blocked, "Work-only"):
-                apply_settings(Namespace(settings=self.settings, provider=provider))
-        with self.assertRaisesRegex(Blocked, "Work-only"):
-            start_chat(self.settings)
-        with (patch("sdlc_team.setup_wizard.find_copilot", return_value="copilot.exe"),
-              patch("sdlc_team.setup_wizard.enable_copilot_ui_plugins") as enable):
-            self.assertEqual(self.setup("3", "n", "1", "n", "3", "y", "n"), 0)
-            self.assertEqual(read_settings(self.settings)["provider"], "copilot")
-            enable.assert_not_called()
-        self.assertNotIn("Local test model", self.output.getvalue())
-
     def test_start_chat_uses_subscription_and_preserves_approval_prompts(self):
         with (patch.dict(os.environ, {"COPILOT_ALLOW_ALL": "true", "COPILOT_PROVIDER": "other"}),
               patch("sdlc_team.setup_wizard.find_copilot", return_value="copilot.exe"),
@@ -147,16 +160,6 @@ class OnboardingTests(unittest.TestCase):
             self.assertNotIn("COPILOT_PROVIDER", env)
             self.assertEqual(env["SDLC_TEAM_SETTINGS"], str(self.settings))
             self.assertEqual(os.environ["COPILOT_ALLOW_ALL"], "true")
-
-    def test_work_only_cli_requires_a_plan_and_checks_default_settings(self):
-        os.environ["SDLC_TEAM_WORK_ONLY"] = "1"
-        self.settings.parent.mkdir()
-        write_json(self.settings, {"provider": "local", "endpoint": "http://localhost/v1", "model": "test"})
-        for flags, message in (([], "requires a plan"), (["--plan-only"], "requires GitHub Copilot")):
-            with patch("sys.argv", ["sdlc_team", "run", *flags]), redirect_stderr(io.StringIO()) as errors:
-                self.assertEqual(main(), 2)
-                self.assertIn(message, errors.getvalue())
-        self.assertFalse(default_runs().exists())
 
     def test_data_root_is_per_user_and_shared_by_setup_run_and_recent(self):
         self.assertEqual(self.settings.parent, default_runs().parent)

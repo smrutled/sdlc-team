@@ -29,10 +29,6 @@ def default_runs():
     return (data_root() if os.environ.get("SDLC_TEAM_DATA") else Path.cwd()) / ".sdlc-runs"
 
 
-def work_only():
-    return os.environ.get("SDLC_TEAM_WORK_ONLY", "").strip().lower() not in ("", "0", "no", "false")
-
-
 def validate_role_models(models, provider):
     fields(models, (), MODEL_ROLES)
     for model in models.values():
@@ -86,8 +82,6 @@ def apply_settings(args):
     values = read_settings(args.settings) if args.settings else {}
     saved_provider = values.get("provider")
     args.provider = args.provider or saved_provider or "copilot"
-    if work_only() and args.provider != "copilot":
-        raise Blocked("Work-only mode requires GitHub Copilot. Run Setup SDLC Team to choose work settings.")
     if args.provider == saved_provider:
         for option in ("model", "copilot_exe", "reasoning_effort"):
             if getattr(args, option, None) is None and option in values:

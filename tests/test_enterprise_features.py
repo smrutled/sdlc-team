@@ -304,7 +304,6 @@ class EnterpriseFeatureTests(unittest.TestCase):
         settings = self.root / "vs2026.local.json"
         output = io.StringIO()
         with (patch("sdlc_team.setup_wizard.find_copilot", return_value="copilot.exe"),
-              patch("sdlc_team.setup_wizard.work_only", return_value=False),
               patch("builtins.input", side_effect=["1", "n", "1", "n", "4", "n", "y", "n"]),
               redirect_stdout(output)):
             code = setup_wizard(settings, advanced=True)

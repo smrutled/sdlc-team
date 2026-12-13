@@ -4,7 +4,7 @@ Run a development task through planning, implementation, independent review, and
 
 For chat setup, start with [the quick start](../README.md). Run commands in this guide from the repository root.
 
-`python -m sdlc_team doctor` checks local prerequisites. Add `--repo <folder>` to inspect a specific project's tracked filenames and test profile. `python -m sdlc_team setup` offers a no-change exit, a saved project or advanced options. `python -m sdlc_team setup --advanced` opens model and integration settings directly. See [managed deployment](rollout.md) for per-user storage and work-only mode. Pass `--settings <saved-file>` to a `run` invocation to use saved options. A changed or substituted pinned test profile requires a fresh review in setup. A saved test profile applies only to its saved project checkout. Output, review, and approval rules are the same with or without a settings file.
+`python -m sdlc_team doctor` checks local prerequisites. Add `--repo <folder>` to inspect a specific project's tracked filenames and test profile. `python -m sdlc_team setup` offers a no-change exit, a saved project or advanced options. `python -m sdlc_team setup --advanced` opens model and integration settings directly. See [project setup](rollout.md) for optional per-user storage. Pass `--settings <saved-file>` to a `run` invocation to use saved options. A changed or substituted pinned test profile requires a fresh review in setup. A saved test profile applies only to its saved project checkout. Output, review, and approval rules are the same with or without a settings file.
 
 ## How the team works
 
@@ -62,7 +62,9 @@ Open `/model` in the standalone Copilot CLI to check availability for the CLI si
 
 ### Interactive plugin and individual agents
 
-Set `SDLC_TEAM_HOME` to the toolkit's absolute path. From the toolkit root, run `$env:SDLC_TEAM_HOME = (Get-Location).Path` in PowerShell or `export SDLC_TEAM_HOME="$PWD"` in a POSIX shell. Start `copilot --plugin-dir ./` to load the plugin for one session, or pass the toolkit's absolute path to `--plugin-dir` from another directory. For a managed rollout, publish this directory through your company's Copilot plugin marketplace. In CLI 1.0.125, `copilot plugin install ./` also works, with a deprecation warning for direct installs.
+Open the Git checkout in VS Code and select the repository agent **SDLC Team** from [`.github/agents`](../.github/agents/sdlc-team.agent.md). On Windows the launcher loads the plugin using `--plugin-dir` for one session and selects `sdlc-team:sdlc-intake`. Both use the same skills. Windows chat commands can use `.\tools\run-python.cmd` in place of `python` for discovery of Python 3.12 or later.
+
+For optional use across VS Code workspaces, choose **Chat: Install Plugin from Source** in the command palette if permitted and select the clone. Point chat at the original checkout for saved preferences and run history. If a client caches a copy, refresh it after updates. [VS Code plugin instructions](https://code.visualstudio.com/docs/agent-customization/agent-plugins#_install-a-plugin-from-source) · [Copilot CLI local plugins](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/plugins-creating)
 
 - Choose `sdlc-intake` or ask Copilot to use `sdlc-run`. Either path uses the runner to create a plan and can use your existing ticket connector for intake. The chat workflow pauses before implementation until the operator approves the plan.
 - Ask Copilot to use `sdlc-pdf-intake` when starting from a PDF ticket or specification; install `python -m pip install -r requirements-pdf.txt` (Microsoft MarkItDown + `pypdf`) for full PDF-to-Markdown conversion.
@@ -75,7 +77,7 @@ The plugin requires a Copilot session for interactive execution. The standalone 
 
 ### Desktop and web smoke tests
 
-Advanced setup offers an explicit opt-in to enable the CLI's bundled `computer-use` (Windows desktop apps: WPF, MFC, WinForms) and `browser-use` (ASP.NET Core web UI) plugins. The default leaves the CLI profile unchanged. Work-only mode omits this prompt. Enabling the plugins affects future sessions in the current CLI profile. Organization policy and Copilot's ordinary tool approvals still apply. Marketplace installation loads the SDLC Team plugin. [Copilot CLI plugin activation](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference)
+Advanced setup offers an explicit opt-in to enable the CLI's bundled `computer-use` (Windows desktop apps: WPF, MFC, WinForms) and `browser-use` (ASP.NET Core web UI) plugins. The default leaves the CLI profile unchanged. Enabling the plugins affects future sessions in the current CLI profile. Organization policy and Copilot's ordinary tool approvals still apply. Marketplace installation loads the SDLC Team plugin. [Copilot CLI plugin activation](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference)
 
 In a new interactive CLI session, check `/mcp list`, `/computer show`, or `/browser-use:doctor`. Computer use requires a supported local desktop and may ask for OS permissions. Browser use requires Node.js 22 or later and the GitHub Copilot browser extension. [Desktop requirements](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/computer-use) · [Browser requirements](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/browser-use)
 

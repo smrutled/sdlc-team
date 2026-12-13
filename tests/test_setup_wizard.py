@@ -21,8 +21,6 @@ class SetupWizardTests(unittest.TestCase):
         self.settings = self.root / "test.local.json"
         self.output = io.StringIO()
         self.enterContext(patch("sdlc_team.setup_wizard.discovered_tools", return_value={}))
-        self.enterContext(patch("sdlc_team.setup_wizard.work_only", return_value=False))
-        self.enterContext(patch("sdlc_team.settings.work_only", return_value=False))
 
     def run_wizard(self, answers):
         with patch("builtins.input", side_effect=answers), redirect_stdout(self.output):

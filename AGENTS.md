@@ -1,6 +1,6 @@
 # SDLC Team chat entry point
 
-For a first-time user, offer a sample, a work project or a setup check. For “check my setup”, run `python -m sdlc_team doctor` in the toolkit root. Explain any FIX code without requesting secrets or changing policies. Respect `SDLC_TEAM_DATA` for per-user settings and runs, and `SDLC_TEAM_WORK_ONLY` for managed work. Never treat a profile found in a repository as approval to run it.
+For a first-time user, offer a sample, a work project or a setup check. For “check my setup”, run `.\tools\run-python.cmd -m sdlc_team doctor` on Windows or `python3 -m sdlc_team doctor` elsewhere in the toolkit root. Explain any FIX code without requesting secrets or changing policies. Use `SDLC_TEAM_DATA` for per-user settings and runs when set. Never treat a profile found in a repository as approval to run it.
 
 For a question about status, results, proof, or a failure, use [sdlc-status](skills/sdlc-status/SKILL.md). Check existing run evidence without starting work. For a native C++ game regression exercise use `DEMO-41.md`, `--scenario tideglass`, and `examples/tideglass/project-profile.json`.
 

@@ -10,7 +10,7 @@ from .common import Blocked, write_json
 from .doctor import doctor, inspect_profile
 from .providers import copilot_models, copilot_subscription_env, find_copilot, local_base_url, local_model_ids
 from .repository import project_root
-from .settings import TOOLKIT_ROOT, default_runs, default_settings, read_settings, work_only
+from .settings import TOOLKIT_ROOT, default_runs, default_settings, read_settings
 from .toolchain import discovered_tools
 
 
@@ -271,11 +271,10 @@ def sample_plan(settings_path):
 def show_next_steps(client, settings_path):
     print(f"\nOpen the toolkit folder at {TOOLKIT_ROOT}.")
     if client == 1:
-        print("VS Code: File > Open Folder, then open Copilot Chat. Use the Copilot harness.")
-        print("Optional: Chat: Open Customizations > Plugins > Install from source to load the local plugin.")
+        print("VS Code: Open this folder, start Copilot Chat and select SDLC Team.")
     elif client == 2:
         print("Copilot app: Open local folder, then choose a session on This computer.")
-        print("Optional: In Customize, add your team's published plugin marketplace and install sdlc-team.")
+        print("Ask Copilot to use SDLC Team from this folder.")
     elif client == 3:
         command = "double-click Start SDLC Team.cmd" if os.name == "nt" else "run python3 -m sdlc_team chat"
         print(f"For terminal chat, {command}. Use a signed-in Copilot CLI.")
@@ -289,10 +288,8 @@ def show_next_steps(client, settings_path):
 
 def start_chat(settings_path):
     values = read_settings(settings_path) if settings_path.is_file() else {}
-    if work_only() and values.get("provider") == "local":
-        raise Blocked("Work-only mode is on. Choose GitHub Copilot in advanced setup first.")
     if not shutil.which("git"):
-        raise Blocked("Git was not found. Open Setup SDLC Team and share the FIX code with IT.")
+        raise Blocked("[FIX GIT] Install Git or ask IT for access, then reopen Start SDLC Team.")
     executable = find_copilot(os.getenv("COPILOT_EXE") or values.get("copilot_exe", "copilot"))
     if not executable:
         raise Blocked("[FIX CLI] GitHub Copilot CLI was not found. Ask IT for access or choose the approved path in advanced setup.")
@@ -310,7 +307,7 @@ def setup_wizard(settings_path, *, advanced=False):
         status = doctor(settings_path)
         option = choose("What would you like to do?", [
             "Finish without changing settings",
-            "Remember my work project for GitHub Copilot",
+            "Remember a project for GitHub Copilot",
             "Advanced setup (sign-in, models and other options)",
         ])
         if option == 1:
@@ -365,9 +362,7 @@ def advanced_setup(settings_path):
         if not yes("Replace that settings file"):
             return 0
         previous = {}
-    mode = 1
-    if not work_only():
-        mode = choose("Which model should the team use?", ["GitHub Copilot subscription (work)", "Local test model (development only)"])
+    mode = choose("Which model should the team use?", ["GitHub Copilot subscription (work)", "Local test model (development only)"])
     if mode == 1:
         values, can_demo = configure_copilot(previous)
         values.update(choose_copilot_role_models(values.get("copilot_exe"),
@@ -384,7 +379,7 @@ def advanced_setup(settings_path):
         "Visual Studio 2026 (with Copilot CLI / .github/agents)",
     ])
     executable = values.get("copilot_exe")
-    enable_ui = bool(executable) and not work_only() and yes(
+    enable_ui = bool(executable) and yes(
         "Enable desktop and browser control plugins in Copilot CLI only if approved by IT")
     if not yes("Save these settings", default=True):
         print("Setup ended. The settings file was left alone.")

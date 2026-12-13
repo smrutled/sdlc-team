@@ -9,7 +9,7 @@ from .common import Blocked, path_patterns
 from .job import profile_fingerprint, read_project_profile, validate_checks, validate_vs_dev_env
 from .providers import find_copilot
 from .repository import git, project_root
-from .settings import TOOLKIT_ROOT, default_runs, read_settings, work_only
+from .settings import TOOLKIT_ROOT, default_runs, read_settings
 from .toolchain import discovered_tools
 
 
@@ -100,10 +100,7 @@ def doctor(settings_path, repo=None):
         print("[FIX SETTINGS] Could not read your settings. Review them in advanced setup.")
         values, ok = {}, False
     if values.get("provider") == "local":
-        print("[FIX PROVIDER] Development settings selected. Choose GitHub Copilot in setup for work.")
-        ok = False
-    if work_only():
-        print("[OK] Work-only mode is on.")
+        print("[NOTE] Saved development model selected. Use GitHub Copilot for work projects.")
     if find_copilot(os.getenv("COPILOT_EXE") or values.get("copilot_exe", "copilot")):
         print("[OK] GitHub Copilot CLI found")
     else:
