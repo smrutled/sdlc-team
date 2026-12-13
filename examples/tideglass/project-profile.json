@@ -1,0 +1,19 @@
+{
+  "vs_dev_env": "x64",
+  "focus": ["README.md", "src/tide.h", "src/sail.cpp", "src/history.cpp", "tests/voyage.cpp"],
+  "write_paths": ["src/sail.cpp", "src/history.cpp"],
+  "target_branch": "main",
+  "checks": [
+    {"name": "Configure", "argv": ["{cmake}", "-S", ".", "-B", "{build_dir}", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"]},
+    {"name": "Build", "argv": ["{cmake}", "--build", "{build_dir}"]},
+    {
+      "name": "Voyage rules",
+      "argv": ["{ctest}", "--test-dir", "{build_dir}", "--no-tests=error", "--output-on-failure", "--output-junit", "{build_dir}/voyage.xml"],
+      "ctest": {
+        "report": "voyage.xml",
+        "required": ["drift", "reef", "crossing", "undo", "restart", "harbor", "campaign"],
+        "baseline_failures": ["crossing", "undo", "campaign"]
+      }
+    }
+  ]
+}

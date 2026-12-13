@@ -5,6 +5,7 @@ from pathlib import Path
 from time import monotonic
 
 from .common import Blocked, write_json
+from .evidence import check_ctest
 from .repository import clone, git, head
 from .toolchain import expand_check_argv, vs_dev_environment
 
@@ -90,14 +91,15 @@ def log_excerpt(log: Path, *, include_start=False, limit=3000):
         return _decode_log(stream.read(limit))
 
 
-def verify(integration, commit, run_dir, attempt, checks, *, default_vs_dev_env=None, preserve_lfs=None):
+def verify(integration, commit, run_dir, attempt, checks, *, default_vs_dev_env=None, preserve_lfs=None,
+           baseline_tests=None):
     proof_dir = run_dir / f"proof-{attempt}"
     proof_dir.mkdir()
     checkout = proof_dir / "checkout"
     clone(integration, checkout, commit, preserve_lfs=preserve_lfs)
     build_dir = proof_dir / "build"
     build_dir.mkdir(exist_ok=True)
-    cache_dir = run_dir / "cache"
+    cache_dir = (proof_dir if attempt == 0 else run_dir) / "cache"
     cache_dir.mkdir(exist_ok=True)
     base_env = _scrub_env(os.environ)
     results = []
@@ -117,6 +119,10 @@ def verify(integration, commit, run_dir, attempt, checks, *, default_vs_dev_env=
                 check_cwd = checkout / check["cwd"] if check.get("cwd") else checkout
                 if not check_cwd.is_dir():
                     raise Blocked(f"Check working directory does not exist: {check['cwd']!r}")
+                if "ctest" in check:
+                    report = build_dir / check["ctest"]["report"]
+                    if report.exists() or report.is_symlink():
+                        raise Blocked("CTest report already exists before the check")
                 process = subprocess.Popen(argv, cwd=check_cwd, env=env, stdin=subprocess.DEVNULL,
                                            stdout=stream, stderr=subprocess.STDOUT)
                 try:
@@ -133,8 +139,16 @@ def verify(integration, commit, run_dir, attempt, checks, *, default_vs_dev_env=
                     stream.write(f"\n{detail} (possible deadlock, infinite loop, or blocking I/O hang).\n".encode("utf-8", "replace"))
                 else:
                     result.update(exit_code=returncode, status="pass" if returncode == 0 else "fail")
+                    stream.flush()
+                    if "ctest" in check:
+                        result["report"] = report.relative_to(run_dir).as_posix()
+                        check_ctest(report, check["ctest"], result, baseline=attempt == 0,
+                                    previous=(baseline_tests or {}).get(check["name"], ()))
+                    elif Path(argv[0]).stem.casefold() == "ctest" and not returncode:
+                        if "No tests were found" in log_excerpt(log):
+                            raise Blocked("CTest discovered no tests")
             except (Blocked, OSError) as error:
-                result["detail"] = str(error)
+                result.update(status="error", detail=str(error))
                 stream.write(f"\nRunner error: {error}\n".encode("utf-8", "replace"))
         if head(checkout) != commit or git(checkout, "status", "--porcelain", "--untracked-files=no"):
             result.update(status="error", detail="Check changed the candidate HEAD or tracked files")

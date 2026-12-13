@@ -12,6 +12,7 @@ from .common import (
     string,
     strings,
 )
+from .evidence import validate_ctest
 from .repository import DEFAULT_MAX_CONTEXT, DEFAULT_MAX_FILE, DEFAULT_MAX_INVENTORY
 from .toolchain import VS_ARCH_ALIASES
 
@@ -227,12 +228,19 @@ def validate_checks(check_config):
     if not isinstance(check_config, list) or not 1 <= len(check_config) <= 12:
         raise Blocked("Provide one to twelve approved checks in the job or via --project-profile")
     names = set()
+    reports = set()
     for check in check_config:
-        fields(check, ("name", "argv"), ("timeout", "cwd", "env", "vs_dev_env", "continue_on_fail"))
+        fields(check, ("name", "argv"), ("timeout", "cwd", "env", "vs_dev_env", "continue_on_fail", "ctest"))
         name = string(check["name"], 60)
         if name in names or not strings(check["argv"], 40, 1500):
             raise Blocked("Each check needs a unique name and non-empty argv")
         names.add(name)
+        if "ctest" in check:
+            validate_ctest(check["ctest"], check["argv"])
+            report = check["ctest"]["report"].casefold()
+            if report in reports:
+                raise Blocked("Each CTest check needs a distinct report filename")
+            reports.add(report)
         timeout = check.setdefault("timeout", 300)
         if type(timeout) is not int or not 1 <= timeout <= 3600:
             raise Blocked("Check timeout must be between 1 and 3600 seconds")

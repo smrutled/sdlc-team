@@ -373,6 +373,24 @@ class Workflow:
             }
         raise Blocked("Repair did not produce edits or a blocker")
 
+    def verify_baseline(self, base):
+        checks = self.job["checks"]
+        last = max((n for n, check in enumerate(checks, 1)
+                    if check.get("ctest", {}).get("baseline_failures")), default=0)
+        if not last:
+            return {}
+        self.stage("checking_baseline")
+        results = verify(self.integration, base, self.run_dir, 0, checks[:last],
+                         default_vs_dev_env=self.job.get("vs_dev_env"), preserve_lfs=self.job.get("git_lfs"))
+        self.board["baseline"] = {"commit": base, "proof": "proof-0/results.json", "checks": results}
+        self.save()
+        for check in results:
+            if check["status"] not in ("pass", "expected_failure"):
+                reason = check.get("detail", f"exit code {check['exit_code']}")
+                raise Blocked(f"Baseline check {check['name']!r} blocked implementation ({reason}). See {check['log']}")
+        return {check["name"]: tests["passed"] + tests["failed"] for check in results
+                if (tests := check.get("tests"))}
+
     def execute(self, plan_only=False, previous=None, *, resume=None):
         if resume:
             resume = Path(resume).resolve()
@@ -397,6 +415,7 @@ class Workflow:
         if plan_only:
             self.stage("planned")
             return
+        baseline_tests = self.verify_baseline(base)
         self.implement(tasks, resume)
         documents = self.job.get("documents", {})
         all_writes = list(dict.fromkeys(path for task in tasks for path in task["write"]))
@@ -412,13 +431,15 @@ class Workflow:
                 raise Blocked(f"Candidate diff exceeds the independent review limit of "
                               f"{self.limits['max_diff_bytes']:,} bytes. Split the job or raise limits.max_diff_bytes")
             results = verify(self.integration, commit, self.run_dir, attempt, self.job["checks"],
-                             default_vs_dev_env=self.job.get("vs_dev_env"), preserve_lfs=self.job.get("git_lfs"))
+                             default_vs_dev_env=self.job.get("vs_dev_env"), preserve_lfs=self.job.get("git_lfs"),
+                             baseline_tests=baseline_tests)
             record = {"commit": commit, "proof": f"proof-{attempt}/results.json", "checks": results}
             self.board["attempts"].append(record)
             self.save()
             error = next((check for check in results if check["status"] == "error"), None)
             if error:
-                raise Blocked(f"Check {error['name']!r} could not verify the candidate. See {error['log']}.")
+                raise Blocked(f"Check {error['name']!r} could not verify the candidate. "
+                              f"{error.get('detail', '')} See {error['log']}.")
             failed = [check["name"] for check in results if check["status"] != "pass"]
             if failed:
                 print("Review deferred until checks pass.", flush=True)
@@ -464,7 +485,7 @@ class Workflow:
                 record.update(review=f"review-{attempt}.json", verdict=verdict["verdict"])
                 self.save()
                 if verdict["verdict"] == "pass":
-                    self.handoff(tasks, record, verdict)
+                    self.handoff(record, verdict)
                     for ticket in self.board["tickets"].values():
                         ticket["state"] = "done"
                     self.stage("ready_for_human_review")
@@ -505,7 +526,13 @@ class Workflow:
             lines.append("  - Proposed edit paths " + ", ".join(f"`{path}`" for path in task["write"]))
             lines.extend(f"  - {criterion}" for criterion in task["acceptance"])
         lines.extend(["", "## Checks", ""])
-        lines.extend(f"- {check['name']}" for check in self.job["checks"])
+        for check in self.job["checks"]:
+            lines.append(f"- {check['name']}")
+            config = check.get("ctest", {})
+            if config.get("required"):
+                lines.append("  - Required tests include " + ", ".join(config["required"]))
+            if config.get("baseline_failures"):
+                lines.append("  - These tests must fail on the base and pass after changes · " + ", ".join(config["baseline_failures"]))
         lines.extend(["", f"Base commit `{self.board['base']}`.", ""])
         write_text(self.run_dir / "plan.md", "\n".join(lines))
 
@@ -541,6 +568,11 @@ class Workflow:
                 if details.get("error"):
                     lines.append(f"  - {details['error']}")
             lines.append("")
+        if "baseline" in board:
+            lines.extend(["## Baseline", "", "[Original check results](proof-0/results.json)", ""])
+            for check in board["baseline"]["checks"]:
+                lines.append(f"- {check['name']} · {check['status']} · [log]({check['log']})")
+            lines.append("")
         if board["attempts"]:
             lines.extend(["## Verification", ""])
             for attempt in board["attempts"]:
@@ -553,19 +585,24 @@ class Workflow:
                 lines.append(f"- `{attempt['commit'][:8]}` · {verdict} · [check results]({attempt['proof']})")
                 for check in attempt["checks"]:
                     lines.append(f"  - {check['name']} · {check['status']} · [log]({check['log']})")
+                    if "tests" in check:
+                        tests = check["tests"]
+                        lines.append(f"    - [Test report]({check['report']}) · {len(tests['passed'])} passed, "
+                                     f"{len(tests['failed'])} failed")
             lines.append("")
         if board["status"] == "ready_for_human_review":
             lines.extend(["[Pull request draft](pull-request.md)", ""])
         write_text(self.run_dir / "run-summary.md", "\n".join(lines))
 
-    def handoff(self, tasks, record, verdict):
+    def handoff(self, record, verdict):
         base, commit = self.board["base"], record["commit"]
         target = self.job.get("target_branch", "Select the target branch in the Git host")
         title = (f"{self.job['ticket_id']} " if self.job.get("ticket_id") else "") + self.job["goal"].splitlines()[0]
         git(self.integration, "bundle", "create", str(self.run_dir / "candidate.bundle"), self.branch, f"^{base}")
-        lines = [f"# {title}", "", "## Changes", ""]
-        lines.extend(f"- {task['title']}" for task in tasks)
-        lines.extend(["", "## Acceptance criteria and review evidence", ""])
+        changed = git(self.integration, "diff", "--name-only", "-z", base, commit).decode("utf-8").split("\0")
+        lines = [f"# {title}", "", "## Changed files", ""]
+        lines.extend(f"- `{path}`" for path in changed if path)
+        lines.extend(["", "## Acceptance criteria and reviewer judgments", ""])
         for item in sorted(verdict["coverage"], key=lambda entry: entry["criterion"]):
             number = item["criterion"]
             lines.append(f"{number}. {self.job['acceptance'][number - 1]}")
@@ -574,6 +611,12 @@ class Workflow:
                       f"- Independent review passed. {verdict['summary']}"])
         for check in record["checks"]:
             lines.append(f"- {check['name']} passed with exit code `{check['exit_code']}`. Local log `{check['log']}`")
+            if "tests" in check:
+                lines.append(f"  - CTest recorded {len(check['tests']['passed'])} passing tests in `{check['report']}`.")
+        for check in self.board.get("baseline", {}).get("checks", []):
+            failed = check.get("tests", {}).get("failed", [])
+            if failed:
+                lines.append(f"- {', '.join(failed)} failed on the base and passed on the candidate.")
         lines.extend(["", "## change request", "", f"- Source branch `{self.branch}`", f"- Target branch {target}"])
         document = "\n".join(lines) + "\n"
         write_text(self.run_dir / "pull-request.md", document)

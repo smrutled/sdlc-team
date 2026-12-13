@@ -27,7 +27,8 @@
     },
     {
       "name": "Run C++ Dynamic DLL Loader Test",
-      "argv": ["{ctest}", "--test-dir", "{build_dir}/native", "--output-on-failure"],
+      "argv": ["{ctest}", "--test-dir", "{build_dir}/native", "--no-tests=error", "--output-on-failure", "--output-junit", "{build_dir}/loader.xml"],
+      "ctest": {"report": "loader.xml", "required": ["DynamicDllLoaderTest"]},
       "timeout": 60
     },
     {

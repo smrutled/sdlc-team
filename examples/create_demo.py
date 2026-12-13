@@ -18,6 +18,8 @@ FILES = {
 def _copy_tree(source_root: Path, dest_root: Path):
     for source in source_root.rglob("*"):
         relative = source.relative_to(source_root)
+        if relative.parts[0] == "build":
+            continue
         target = dest_root / relative
         if source.is_dir():
             target.mkdir(parents=True, exist_ok=True)
@@ -28,7 +30,19 @@ def _copy_tree(source_root: Path, dest_root: Path):
 
 def create_demo(path, scenario="utilities"):
     path.mkdir(parents=True)
-    if scenario in {"game", "desktop"}:
+    if scenario == "tideglass":
+        _copy_tree(Path(__file__).with_name("tideglass") / "game", path)
+        # Introduce two independent regressions only in the disposable checkout.
+        for source, correct, broken in (
+            ("sail.cpp", "if (water[y][x] == '*')", "if (water[y][x] == '*' && water[y + dy][x + dx] == '#')"),
+            ("history.cpp", "history.push_back(before)", "history.push_back(current)"),
+        ):
+            target = path / "src" / source
+            content = target.read_text(encoding="utf-8")
+            if content.count(correct) != 1:
+                raise ValueError(f"Tideglass regression setup needs updating for {source}")
+            target.write_text(content.replace(correct, broken), encoding="utf-8", newline="\n")
+    elif scenario in {"game", "desktop"}:
         _copy_tree(Path(__file__).with_name(scenario) / "starter", path)
     else:
         for name, content in FILES.items():
@@ -42,6 +56,6 @@ def create_demo(path, scenario="utilities"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path)
-    parser.add_argument("--scenario", choices=("utilities", "game", "desktop"), default="utilities")
+    parser.add_argument("--scenario", choices=("utilities", "game", "desktop", "tideglass"), default="utilities")
     args = parser.parse_args()
     create_demo(args.path, args.scenario)

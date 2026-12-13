@@ -94,6 +94,14 @@ A local Markdown ticket starts with `# APP-123 Ticket title` and contains accept
 - `limits` optionally overrides default context and review budgets (`max_file_bytes`: 128 KB, `max_context_chars`: 300,000, `max_diff_bytes`: 250 KB, `max_log_bytes`: 12 KB, `max_inventory_bytes`: 60 KB).
 - UTF-8 BOM and CRLF/LF line endings are preserved on committed files so Visual Studio `.cs`, `.xaml`, `.csproj`, and `.vcxproj` edits do not create noisy diffs. The runner detects Git LFS from the root `.gitattributes`. Set `"git_lfs": true` if a project configures it elsewhere. Candidate and verification checkouts hydrate assets from the source checkout's local LFS cache. Hydrate the source first if it has missing objects. Commits inherit the local checkout's `user.name` and `user.email` when configured.
 
+### Require real CTest results
+
+For CMake 3.21 or newer, add `--no-tests=error` and `--output-junit` to an approved CTest command. Add a `ctest` object to the same check with a report filename and the expected test names. See the [Tideglass profile](../examples/tideglass/project-profile.json). The report must be new, inside the attempt's build directory, and contain distinct named CTest results. Empty suites, missing tests, skipped tests, mismatched totals and exit codes that disagree with the report block the run. A plain CTest command without the object only gets a check for the standard no-tests message on successful exit.
+
+For a reproducible defect, set `ctest.baseline_failures` to the exact names that should fail before the fix. After plan approval the runner runs the approved checks through the last such suite in a separate unmodified checkout. An unexpected result stops the run before implementation. Every baseline case must appear and pass in the candidate. Omit this setting for changes without a known failing test. The [C# and C++ desktop example](../examples/desktop/project-profile.json) requires the native loader test without assuming the base builds.
+
+Hold acceptance tests and their CMake definitions outside the write scope. These checks catch mistakes and missing evidence. A process running under your account can still alter files or fabricate output. Run untrusted candidates on isolated infrastructure.
+
 ### Connect an existing ticket MCP server
 
 The interactive skill can use the MCP server already installed in your Copilot setup. For unattended intake, install the optional Python adapter in your environment using `python -m pip install -r requirements-mcp.txt`. These commands use an explicit server and tool. Names vary by company deployment.
