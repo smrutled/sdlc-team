@@ -29,6 +29,7 @@ def plan_overview(plan):
         checks.append({"name": check["name"], "required_tests": tests.get("required", []),
                        "must_fail_before_changes": tests.get("baseline_failures", [])})
     return {"goal": job["goal"], "criteria": job["acceptance"], "checks": checks,
+            **({"repository": plan["repository"]} if "repository" in plan else {}),
             "tasks": [{k: task[k] for k in ("id", "role", "title", "depends_on", "write", "covers") if k in task}
                       for task in plan["tasks"]]}
 

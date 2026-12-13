@@ -31,6 +31,12 @@ Check the proposed files and tests. Say **Run this plan** to proceed, or describ
 
 You can keep your product open in a separate window. Paste its folder path in chat, or double-click **[Setup SDLC Team.cmd](Setup%20SDLC%20Team.cmd)** and choose **2** to remember one project. Select **Yes** for a test profile only if your project owner approved this version. It contains commands that can run on your computer. If unsure, press Enter to save just the folder for a new project. If a previously saved profile changes, have the owner check it before saving again.
 
+The team scans the committed project automatically before planning. To preview what it sees, try this in chat with your own folder and file.
+
+> Map `C:\Projects\my-app`. Which instructions apply to `src/codec/decode.cpp`? Show me relevant skills and tests. Don’t start work.
+
+The preview reads local Git data and shows likely build and test files. Each plan lists the instructions and selected skill references for its proposed edits. Check those against your team's expectations before approving. [See what the scan covers](docs/runner.md#repository-scan).
+
 Describe a change in your own words, attach an approved ticket, or give a ticket ID if your team has connected the tracker.
 
 > In `C:\Projects\my-app`, add a way to reopen a saved message. If the file is invalid, keep the current message open and explain the error. Show me the plan first.

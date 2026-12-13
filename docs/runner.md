@@ -6,6 +6,31 @@ For chat setup, start with [the quick start](../README.md). Run commands in this
 
 `python -m sdlc_team doctor` checks local prerequisites. Add `--repo <folder>` to inspect a specific project's tracked filenames and test profile. `python -m sdlc_team setup` offers a no-change exit, a saved project or advanced options. `python -m sdlc_team setup --advanced` opens model and integration settings directly. See [project setup](rollout.md) for optional per-user storage. Pass `--settings <saved-file>` to a `run` invocation to use saved options. A changed or substituted pinned test profile requires a fresh review in setup. A saved test profile applies only to its saved project checkout. Output, review, and approval rules are the same with or without a settings file.
 
+## Repository scan
+
+Planning scans the base commit automatically. For a local preview from the toolkit folder, run
+
+```powershell
+.\tools\run-python.cmd -m sdlc_team inspect --repo C:\Projects\my-app --focus src/codec/decode.cpp --goal "decode a partial message"
+```
+
+Omit `--repo` to use a saved project. Repeat `--focus` for multiple files. Use forward slashes inside the repository. The command reads committed Git objects, ignores local edits, and requires no model, build, approved profile or persistent index. When used from chat, the chat client sees the output, including paths and short skill descriptions.
+
+The scan ranks filenames using exact paths, focus patterns and words from the goal. It reports likely build, documentation and test locations. File names alone cannot establish dependencies or test coverage. The planner receives a bounded inventory and can request specific files. Optional focus reads sample up to 32 paths and use at most half the planning context including required files and guidance. Exact files can use the full budget. Use a specific file when a broad preview misses your module.
+
+| Committed file | What the runner does |
+| --- | --- |
+| `.github/copilot-instructions.md` | Supplies repository-wide guidance. |
+| `AGENTS.md` | Includes the root and each parent directory of an edit, even for a new file. File discovery and path matching ignore case. |
+| `*.instructions.md` | Matches root-relative `applyTo` patterns in Markdown front matter. Without `applyTo`, the file is listed as manual. |
+| `skills/<name>/SKILL.md` | Discovers files under skills folders, including `.github/skills`, `.agents/skills` and `.claude/skills`. Shows up to 20 ranked descriptions to the planner. It can select a skill for a ticket by including the path in its `read` list. Skills with `disable-model-invocation: true` stay manual. |
+
+Use a quoted glob such as `applyTo: "**/*.cpp,**/*.h"`, a simple inline or block list, or one brace group such as `"src/**/*.{cpp,h}"`. The runner supports `*`, `?`, recursive `**` and leading `!` exclusions. It uses a limited front matter reader, without full YAML, include expansion, personal skills or script execution. A malformed or unsupported pattern can block planning. Split complex rules into simple patterns. Modular instruction and skill discovery is limited to 1,024 files and 8 MB per batch, with the project's per-file limit. Oversized applicable guidance blocks the run.
+
+The isolated Copilot calls have automatic custom instructions disabled. The runner sends the applicable text as project context. When proposed edits uncover new guidance, the planner sees it before finalizing the plan. Workers get their ticket's guidance. Review and repair receive the combined selection. Independent QA receives only the goal, criteria and approved probe contract. Repository guidance cannot authorize commands, widen edit scope or provide proof of passing tests.
+
+Check `plan.md` for the paths assigned to each ticket. The saved plan records the selection against the base commit. If an older plan omits applicable guidance or the selection changes, create and approve a fresh plan. A listed file shows intended context, not proof the model followed it. Use approved checks for mandatory conventions.
+
 ## How the team works
 
 | Role | Responsibility |

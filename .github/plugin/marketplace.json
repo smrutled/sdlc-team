@@ -5,7 +5,7 @@
     {
       "name": "sdlc-team",
       "description": "Plan work in chat, run approved changes, check progress and show test evidence for human review",
-      "version": "0.7.0",
+      "version": "0.8.0",
       "source": "./"
     }
   ]

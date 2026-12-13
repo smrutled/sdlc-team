@@ -5,7 +5,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .common import Blocked, expand_focus_patterns, repo_path
+from .common import Blocked, repo_path
 
 
 DEFAULT_MAX_FILE = 128_000
@@ -16,7 +16,7 @@ NOISY_DIRS = {"bin", "obj", "packages", "node_modules", ".vs", "testresults", "x
 LFS_POINTER = b"version https://git-lfs.github.com/spec/v1"
 
 
-def git(cwd, *args, allowed=(0,), timeout=180, checkout_settings=False):
+def git(cwd, *args, allowed=(0,), timeout=180, checkout_settings=False, input_bytes=None):
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
     command = ["git", "--literal-pathspecs", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
@@ -26,7 +26,8 @@ def git(cwd, *args, allowed=(0,), timeout=180, checkout_settings=False):
         command += ["-c", "core.autocrlf=false"]
     command.extend(args)
     try:
-        result = subprocess.run(command, cwd=cwd, env=env, capture_output=True, stdin=subprocess.DEVNULL,
+        result = subprocess.run(command, cwd=cwd, env=env, capture_output=True, input=input_bytes,
+                                stdin=subprocess.DEVNULL if input_bytes is None else None,
                                 timeout=timeout, check=False)
     except (subprocess.TimeoutExpired, OSError) as error:
         raise Blocked(f"Git {args[0]} could not run: {error}") from error
@@ -117,26 +118,60 @@ def clone(source, destination, commit, branch=None, *, preserve_lfs=None):
 
 class Snapshot:
     def __init__(self, repo, *, max_file=DEFAULT_MAX_FILE, max_context=DEFAULT_MAX_CONTEXT,
-                 max_inventory=DEFAULT_MAX_INVENTORY):
+                 max_inventory=DEFAULT_MAX_INVENTORY, revision="HEAD"):
         self.repo = repo
         self.max_file = max_file
         self.max_context = max_context
         self.max_inventory = max_inventory
         self.entries = {}
         self.file_formats = {}
-        for entry in git(repo, "ls-tree", "-r", "-z", "HEAD").split(b"\0"):
+        self._cache = {}
+        self.skipped = 0
+        for entry in git(repo, "ls-tree", "-r", "-z", revision).split(b"\0"):
             if not entry:
                 continue
             metadata, raw_path = entry.split(b"\t", 1)
             try:
                 path = repo_path(raw_path.decode("utf-8"))
             except (Blocked, UnicodeError):
+                self.skipped += 1
                 continue
             mode, _, oid = metadata.decode().split()
             self.entries[path] = (mode, oid)
         self.canonical = {path.casefold(): path for path in self.entries}
 
+    def preload(self, names):
+        """Read guidance in two Git calls. Check sizes before requesting any bodies."""
+        names = list(dict.fromkeys(p for p in names if p not in self._cache))
+        if not names:
+            return
+        if len(names) > 1024:
+            raise Blocked("Over 1024 repository guidance files in one scan. Narrow the guidance set")
+        for path in names:
+            if self.entries[path][0] not in {"100644", "100755"}:
+                raise Blocked(f"{path!r} is not a regular Git file")
+        request = "".join(self.entries[p][1] + "\n" for p in names).encode("ascii")
+        sizes = git(self.repo, "cat-file", "--batch-check=%(objectsize)", input_bytes=request).splitlines()
+        if len(sizes) != len(names) or not all(size.isdigit() for size in sizes):
+            raise Blocked("Could not verify repository guidance sizes")
+        for path, size in zip(names, sizes):
+            if int(size) > self.max_file:
+                raise Blocked(f"{path!r} exceeds the {self.max_file}-byte per-file context limit")
+        if sum(map(int, sizes)) > 8_000_000:
+            raise Blocked("Repository guidance exceeds the 8 MB scan limit")
+        batch = git(self.repo, "cat-file", "--batch", input_bytes=request)
+        offset = 0
+        for path, size in zip(names, sizes):
+            header = self.entries[path][1].encode() + b" blob " + size + b"\n"
+            if not batch.startswith(header, offset):
+                raise Blocked(f"Could not verify Git object for {path!r}")
+            offset += len(header)
+            self._cache[path] = self._decode(path, batch[offset:offset + int(size)])
+            offset += int(size) + 1
+
     def read(self, path, missing=False):
+        if path in self._cache:
+            return self._cache[path]
         if path not in self.entries:
             existing = self.canonical.get(path.casefold())
             if existing:
@@ -150,7 +185,9 @@ class Snapshot:
         size = int(git(self.repo, "cat-file", "-s", oid))
         if size > self.max_file:
             raise Blocked(f"{path!r} exceeds the {self.max_file}-byte per-file context limit")
-        data = git(self.repo, "cat-file", "blob", oid)
+        return self._decode(path, git(self.repo, "cat-file", "blob", oid))
+
+    def _decode(self, path, data):
         if data.startswith(LFS_POINTER + b"\n") or data.startswith(LFS_POINTER + b"\r\n"):
             raise Blocked(f"{path!r} is a Git LFS asset and cannot be used as editable text")
         try:
@@ -164,43 +201,26 @@ class Snapshot:
         self.file_formats[path] = (has_bom, newline)
         return text.replace("\r\n", "\n")
 
-    def context(self, requested, editable=(), *, optional_read=()):
+    def context(self, requested, editable=(), *, optional_read=(), reserved=0, optional_limit=None):
         contents = {path: self.read(path, missing=path in editable) for path in dict.fromkeys([*requested, *editable])}
-        total = sum(len(value or "") for value in contents.values())
+        total = reserved + sum(len(value or "") for value in contents.values())
         if total > self.max_context:
             raise Blocked(f"File context exceeds {self.max_context:,} characters. Narrow the job or ticket scope")
-        for path in dict.fromkeys(optional_read):
+        limit = self.max_context if optional_limit is None else min(optional_limit, self.max_context)
+        for path in list(dict.fromkeys(optional_read))[:32]:
+            if total >= limit:
+                break
             if path in contents or path not in self.entries:
                 continue
             try:
                 value = self.read(path)
             except Blocked:
                 continue
-            if total + len(value) > self.max_context:
+            if total + len(value) > limit:
                 continue
             contents[path] = value
             total += len(value)
         return contents
-
-    def inventory(self, focus):
-        expanded_focus = set(expand_focus_patterns(focus, sorted(self.entries)))
-        prefixes = {path.rpartition("/")[0] for path in expanded_focus if "/" in path}
-
-        def sort_key(path):
-            parts = path.casefold().split("/")
-            noisy = any(part in NOISY_DIRS for part in parts[:-1])
-            in_focus = path in expanded_focus or any(path.startswith(parent + "/") for parent in prefixes)
-            return (noisy, not in_focus, path.count("/"), path)
-
-        prioritized = sorted(self.entries, key=sort_key)
-        selected = []
-        remaining = self.max_inventory
-        for path in prioritized:
-            remaining -= len(path) + 4
-            if remaining < 0:
-                break
-            selected.append(path)
-        return {"paths": selected, "total": len(prioritized)}
 
 
 def diff(repo, base, commit):

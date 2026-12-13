@@ -55,6 +55,11 @@ def parse_args():
     doctor.add_argument("--settings", type=Path)
     doctor.add_argument("--repo", type=Path, help="Check a specific local project instead of the saved project")
     commands.add_parser("samples", help="List practice projects and check for their build tools locally")
+    inspect = commands.add_parser("inspect", help="Map committed project files and guidance locally without starting work")
+    inspect.add_argument("--repo", type=Path, help="Git checkout (defaults to the saved project)")
+    inspect.add_argument("--settings", type=Path)
+    inspect.add_argument("--focus", action="append", default=[], help="Repo-relative file or glob, repeatable")
+    inspect.add_argument("--goal", default="", help="Rank likely files and skills using the task description")
     chat = commands.add_parser("chat", help="Open Copilot CLI with the SDLC Team intake agent")
     chat.add_argument("--settings", type=Path, help="Saved executable path for Copilot CLI")
     status = commands.add_parser("status", help="Print a run's board as JSON")
@@ -83,6 +88,24 @@ def main():
     args = parse_args()
     workflow = None
     try:
+        if args.command == "inspect":
+            from .common import path_patterns
+            from .orientation import Orientation
+            from .repository import Snapshot, head
+            from .settings import read_settings
+
+            repo = args.repo
+            if not repo:
+                settings = args.settings or default_settings()
+                repo = read_settings(settings).get("repo") if settings.exists() else None
+            if not repo:
+                raise Blocked("Tell SDLC Team the project folder or specify --repo")
+            root = project_root(Path(repo).resolve())
+            base = head(root)
+            scan = Orientation(Snapshot(root, revision=base), path_patterns(args.focus), args.goal)
+            print(json.dumps({"project": root.name, "committed_only": True, "base": base,
+                              **scan.preview()}, indent=2))
+            return 0
         if args.command == "samples":
             list_samples()
             return 0
