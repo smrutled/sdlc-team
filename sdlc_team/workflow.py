@@ -110,7 +110,7 @@ class Workflow:
             call_options["model"] = self.role_models[role]
         if role in self.role_reasoning_effort:
             call_options["reasoning_effort"] = self.role_reasoning_effort[role]
-        for number in (1, 2):
+        for number in (1, 2, 3):
             hint = "Return a corrected complete JSON response."
             try:
                 reply = self.provider.complete(instructions, json.dumps(payload, ensure_ascii=False), **call_options)
@@ -124,10 +124,17 @@ class Workflow:
                     raw = reply
             except TruncatedReply as error:
                 raw = error.content
+                if not raw and getattr(error, "reasoning", ""):
+                    raw = f"[Reasoning exhausted output budget; usage={getattr(error, 'usage', {})}]\n{error.reasoning[-4000:]}"
                 failure = error
                 hint = "Fit the whole JSON response within the output budget. Use the shortest complete answer."
                 if editor:
                     hint += " Use small unique replacement anchors for existing files and a one-sentence summary."
+                if role == "repair":
+                    hint += " If multiple files need large rewrites, fix the core or header files first and let the next repair attempt handle the rest."
+                # On local reasoning models that exhausted budget (either before emitting JSON or while thinking consumed the budget), disable thinking on retry.
+                if self.board.get("provider") == "local" and (not error.content.strip() or getattr(error, "reasoning", "")):
+                    call_options["reasoning_effort"] = "none"
             else:
                 try:
                     response = json_reply(raw)
@@ -139,7 +146,7 @@ class Workflow:
                     return result
             if raw:
                 write_text(self.run_dir / f"invalid-{name}-{number}.txt", raw)
-            if number == 2:
+            if number == 3:
                 raise Blocked(f"{name} did not produce a complete, valid response: {failure}. "
                               "Narrow the ticket if the reply is too large.") from failure
             payload = {**payload, "validation_error": str(failure), "retry_instruction": hint}
@@ -163,8 +170,8 @@ class Workflow:
             return protocol.plan_tasks({"tasks": saved["tasks"]}, snapshot, self.job["write_paths"], documents,
                                        criteria_count=count if version == 2 else None)
         expanded_focus = expand_focus_patterns(self.job["focus"], sorted(snapshot.entries))
-        exact_focus = [path for path in self.job["focus"] if path in expanded_focus]
-        glob_focus = [path for path in expanded_focus if path not in exact_focus]
+        exact_focus = [path for path in self.job["focus"] if path in expanded_focus and path in snapshot.entries]
+        glob_focus = [path for path in expanded_focus if path not in exact_focus and path in snapshot.entries]
         initial_files = snapshot.context(exact_focus, optional_read=glob_focus)
         loaded = list(initial_files.keys())
         payload = {"job": job_for_model(self.job), "inventory": snapshot.inventory(self.job["focus"]), "files": initial_files}
@@ -249,6 +256,12 @@ class Workflow:
         self.stage("implementing")
         tickets = self.board["tickets"]
         by_id = {task["id"]: task for task in tasks}
+        ancestors = {}
+        for task in tasks:
+            lineage = set(task["depends_on"])
+            for dep in task["depends_on"]:
+                lineage.update(ancestors.get(dep, ()))
+            ancestors[task["id"]] = lineage
         documents = self.job.get("documents", {})
         pending = list(tasks)
         while pending:
@@ -259,6 +272,11 @@ class Workflow:
                     self.fail_ticket(task["id"], "Waiting for " + ", ".join(waiting))
                 break
             snapshot = self._snapshot(self.integration)
+            expanded_focus = expand_focus_patterns(self.job.get("focus", []), sorted(snapshot.entries))
+            focus_interfaces = [
+                path for path in expanded_focus
+                if path in snapshot.entries and path.lower().endswith((".h", ".hpp", ".hxx", ".idl", ".d.ts"))
+            ]
             print("Dispatching " + ", ".join(f"{task['id']} ({task['role']})" for task in ready), flush=True)
             for task in ready:
                 tickets[task["id"]]["state"] = "working"
@@ -267,13 +285,37 @@ class Workflow:
                 futures = {}
                 for task in ready:
                     pending.remove(task)
-                    dependency_files = [path for dep in task["depends_on"] for path in by_id[dep]["write"]
+                    direct_dep_files = [path for dep in task["depends_on"] for path in by_id[dep]["write"]
                                         if path in snapshot.entries]
-                    references = {path: documents[path] for path in task["read"]
-                                  if path in documents and path not in snapshot.entries and path not in task["write"]}
+                    indirect_deps = [dep for dep in ancestors[task["id"]] if dep not in task["depends_on"]]
+                    indirect_files = [path for dep in indirect_deps for path in by_id[dep]["write"]
+                                      if path in snapshot.entries and path not in direct_dep_files]
+                    # Prioritize headers/interface files from transitive ancestors before implementations.
+                    indirect_files.sort(key=lambda p: (not p.lower().endswith((".h", ".hpp", ".hxx", ".cs")), p))
+                    task_text = task["title"] + "\n" + "\n".join(task["acceptance"])
+                    references = {
+                        path: documents[path]
+                        for path in documents
+                        if path not in snapshot.entries and path not in task["write"]
+                        and (path in task["read"] or path in task_text)
+                    }
                     read = [path for path in task["read"] if path not in references]
+                    non_ancestor_writes = {
+                        path for other in tasks
+                        if other["id"] != task["id"] and other["id"] not in ancestors[task["id"]]
+                        for path in other["write"]
+                    }
+                    mentioned_files = [
+                        path for path in sorted(snapshot.entries)
+                        if path in task_text and path not in task["write"] and path not in non_ancestor_writes
+                    ]
+                    safe_focus_headers = [
+                        path for path in focus_interfaces
+                        if path not in task["write"] and path not in non_ancestor_writes
+                    ]
+                    optional_read = list(dict.fromkeys([*indirect_files, *mentioned_files, *safe_focus_headers]))
                     try:
-                        files = snapshot.context(read + dependency_files, task["write"])
+                        files = snapshot.context(read + direct_dep_files, task["write"], optional_read=optional_read)
                     except (Blocked, OSError, UnicodeError) as error:
                         self.fail_ticket(task["id"], error)
                         continue
@@ -316,7 +358,8 @@ class Workflow:
                         raise Blocked("Repair context requests need one to eight paths")
                     snapshot.context(list(dict.fromkeys([*current_files.keys(), *requested])), all_writes)
                     return {"read": requested}
-                return {"changes": protocol.edits(response, current_files, all_writes, max_file=max_file)}
+                return {"changes": protocol.edits(response, current_files, all_writes, max_file=max_file),
+                        "summary": response["summary"]}
 
             name = f"repair-{attempt}" if turn == 1 else f"repair-{attempt}-edits"
             result = self.ask("repair", name, current_payload, validate_repair, editor=True)
@@ -357,6 +400,7 @@ class Workflow:
         self.implement(tasks, resume)
         documents = self.job.get("documents", {})
         all_writes = list(dict.fromkeys(path for task in tasks for path in task["write"]))
+        prior_repairs = []
         for attempt in range(1, self.repairs + 2):
             self.stage("verifying")
             commit = head(self.integration)
@@ -399,9 +443,17 @@ class Workflow:
             candidate_files = snapshot.context([], all_writes)
             repair_files = snapshot.context([], all_writes, optional_read=read_context_paths)
             context_files = {path: content for path, content in repair_files.items() if path not in candidate_files}
+            diff_text = patch.decode("utf-8", "replace")
             payload = {"job": job_for_model(self.job), "proof": evidence,
-                       "diff": patch.decode("utf-8", "replace"), "plan": tasks}
-            repair_payload = {**payload, "write_paths": all_writes, "files": repair_files}
+                       "diff": diff_text, "plan": tasks}
+            repair_payload = {
+                "job": payload["job"], "proof": evidence, "plan": tasks,
+                "write_paths": all_writes, "files": repair_files,
+            }
+            if len(patch) <= 16_000:
+                repair_payload["diff"] = diff_text
+            if prior_repairs:
+                repair_payload["prior_attempts"] = list(prior_repairs)
             if not failed:
                 print(f"Reviewing {commit[:8]}", flush=True)
                 review_payload = {**payload, "candidate_files": candidate_files}
@@ -428,6 +480,13 @@ class Workflow:
             self.board["candidate"] = commit_changes(self.integration, repair["changes"],
                                                      f"Address verification findings ({attempt})",
                                                      file_formats=snapshot.file_formats, author=self.author)
+            prior_repairs.append({
+                "attempt": attempt,
+                "failed_checks": failed,
+                "review_verdict": record.get("verdict"),
+                "repair_summary": repair.get("summary", ""),
+                "edited_files": sorted(repair["changes"].keys()),
+            })
             self.save()
 
     def write_plan_summary(self, tasks):

@@ -52,20 +52,24 @@ def _extract_diagnostics(text, budget):
     return "\n".join(selected)
 
 
+def _decode_log(raw: bytes) -> str:
+    return raw.decode("utf-8", "replace").replace("\x00", "\\x00")
+
+
 def log_excerpt(log: Path, *, include_start=False, limit=3000):
     with log.open("rb") as stream:
         size = stream.seek(0, 2)
         if size <= limit:
             stream.seek(0)
-            return stream.read(limit).decode("utf-8", "replace")
+            return _decode_log(stream.read(limit))
         if include_start:
             marker = "\n[log excerpt shortened]\n"
             # Read bounded slice to look for compiler/test diagnostic lines in the middle.
             stream.seek(0)
-            full_text = stream.read(min(size, 512_000)).decode("utf-8", "replace")
+            full_text = _decode_log(stream.read(min(size, 512_000)))
             if size > 512_000:
                 stream.seek(size - min(size, 64_000))
-                tail_raw = stream.read(64_000).decode("utf-8", "replace")
+                tail_raw = _decode_log(stream.read(64_000))
             else:
                 tail_raw = full_text
             start_budget = max(200, (limit - len(marker)) // 4)
@@ -83,7 +87,7 @@ def log_excerpt(log: Path, *, include_start=False, limit=3000):
             end_size = limit - len(marker) - start_size
             return full_text[:start_size] + marker + tail_raw[-end_size:]
         stream.seek(max(0, size - limit))
-        return stream.read(limit).decode("utf-8", "replace")
+        return _decode_log(stream.read(limit))
 
 
 def verify(integration, commit, run_dir, attempt, checks, *, default_vs_dev_env=None, preserve_lfs=None):
@@ -113,10 +117,23 @@ def verify(integration, commit, run_dir, attempt, checks, *, default_vs_dev_env=
                 check_cwd = checkout / check["cwd"] if check.get("cwd") else checkout
                 if not check_cwd.is_dir():
                     raise Blocked(f"Check working directory does not exist: {check['cwd']!r}")
-                process = subprocess.run(argv, cwd=check_cwd, env=env, stdin=subprocess.DEVNULL,
-                                         stdout=stream, stderr=subprocess.STDOUT, timeout=check["timeout"], check=False)
-                result.update(exit_code=process.returncode, status="pass" if process.returncode == 0 else "fail")
-            except (Blocked, OSError, subprocess.TimeoutExpired) as error:
+                process = subprocess.Popen(argv, cwd=check_cwd, env=env, stdin=subprocess.DEVNULL,
+                                           stdout=stream, stderr=subprocess.STDOUT)
+                try:
+                    returncode = process.wait(timeout=check["timeout"])
+                except subprocess.TimeoutExpired:
+                    if os.name == "nt":
+                        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, check=False)
+                    process.kill()
+                    process.wait()
+                    detail = f"Check timed out after {check['timeout']}s"
+                    result.update(status="fail", detail=detail)
+                    stream.write(f"\n{detail} (possible deadlock, infinite loop, or blocking I/O hang).\n".encode("utf-8", "replace"))
+                else:
+                    result.update(exit_code=returncode, status="pass" if returncode == 0 else "fail")
+            except (Blocked, OSError) as error:
                 result["detail"] = str(error)
                 stream.write(f"\nRunner error: {error}\n".encode("utf-8", "replace"))
         if head(checkout) != commit or git(checkout, "status", "--porcelain", "--untracked-files=no"):

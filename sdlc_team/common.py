@@ -48,10 +48,19 @@ def string(value, maximum=4000):
     return value
 
 
-def strings(value, maximum=32, width=4000):
-    if not isinstance(value, list) or len(value) > maximum:
-        raise Blocked(f"Expected an array of up to {maximum} strings")
-    return [string(item, width) for item in value]
+def strings(value, maximum=32, width=4000, *, label=None):
+    prefix = f"{label}: " if label else ""
+    if not isinstance(value, list):
+        raise Blocked(f"{prefix}Expected an array of up to {maximum} strings")
+    if len(value) > maximum:
+        raise Blocked(f"{prefix}Expected at most {maximum} items (got {len(value)})")
+    result = []
+    for index, item in enumerate(value):
+        try:
+            result.append(string(item, width))
+        except Blocked as error:
+            raise Blocked(f"{prefix}item {index} is invalid: {error}") from error
+    return result
 
 
 def repo_path(value):

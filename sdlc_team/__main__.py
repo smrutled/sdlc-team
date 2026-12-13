@@ -40,7 +40,7 @@ def parse_args():
     run.add_argument("--copilot-exe", help="Copilot executable or absolute path to it (default: copilot)")
     run.add_argument("--copilot-home", help="Dedicated Copilot settings directory for scheduled runs")
     run.add_argument("--workers", type=int, default=2, help="Maximum concurrent specialist requests (1–8)")
-    run.add_argument("--repairs", type=int, default=1, help="Maximum verification repair attempts (0–3)")
+    run.add_argument("--repairs", type=int, default=1, help="Maximum verification repair attempts (0–6)")
     mode = run.add_mutually_exclusive_group()
     mode.add_argument("--plan-only", action="store_true", help="Write a task board without applying edits")
     mode.add_argument("--use-plan", type=Path, help="Execute a previously generated plan pinned to this job and HEAD")
@@ -90,8 +90,8 @@ def main():
             mcp_command(args)
             return 0
         apply_settings(args)
-        if not 1 <= args.workers <= 8 or not 0 <= args.repairs <= 3 or not 1 <= args.model_timeout <= 3600:
-            raise Blocked("Use 1–8 workers, 0–3 repairs, and a model timeout of 1–3600 seconds")
+        if not 1 <= args.workers <= 8 or not 0 <= args.repairs <= 6 or not 1 <= args.model_timeout <= 3600:
+            raise Blocked("Use 1–8 workers, 0–6 repairs, and a model timeout of 1–3600 seconds")
         if args.provider == "copilot" and (args.endpoints or args.max_output_tokens is not None):
             raise Blocked("Endpoint and output-token budget are local-provider options")
         if args.max_output_tokens is not None and not 256 <= args.max_output_tokens <= 65536:

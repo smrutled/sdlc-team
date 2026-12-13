@@ -122,9 +122,13 @@ def read_issue_markdown(path):
         if heading:
             in_criteria = heading[1].strip().casefold() == "acceptance criteria"
             continue
-        bullet = re.match(r"^\s*(?:[-*+] |\d+[.)] )(?:\[[ xX]\]\s+)?(.+)$", line)
+        bullet = re.match(r"^(\s*)(?:[-*+] |\d+[.)] )(?:\[[ xX]\]\s+)?(.+)$", line)
         if in_criteria and bullet:
-            acceptance.append(bullet[1].strip())
+            indent, text = len(bullet[1].expandtabs(2)), bullet[2].strip()
+            if indent >= 2 and acceptance:
+                acceptance[-1] = f"{acceptance[-1]} {text}"
+            else:
+                acceptance.append(text)
     return issue, acceptance
 
 
@@ -174,7 +178,7 @@ def load_job(config_path, ticket_path, *, ticket_markdown=None, project_profile=
     string(job.get("goal"), 2000)
     if "ticket_id" in job and not re.fullmatch(ISSUE_KEY, string(job["ticket_id"], 80)):
         raise Blocked("Expected a ticket ID such as APP-123")
-    if not strings(job.get("acceptance", []), 24, 1000):
+    if not strings(job.get("acceptance", []), 24, 2400, label="acceptance"):
         raise Blocked("Supply acceptance criteria in the job, the ticket JSON acceptance array, or the Markdown acceptance section")
     job["focus"] = path_patterns(job.get("focus", []))
     job["write_paths"] = path_patterns(job.get("write_paths", []))

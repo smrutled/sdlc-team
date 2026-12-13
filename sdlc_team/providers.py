@@ -27,9 +27,14 @@ class Completion:
 
 
 class TruncatedReply(Blocked):
-    def __init__(self, content):
-        super().__init__("The model reached its output limit before finishing the JSON response")
+    def __init__(self, content, *, reasoning="", usage=None):
+        detail = "The model reached its output limit before finishing the JSON response"
+        if not (content or "").strip() and reasoning:
+            detail += " (exhausted budget during reasoning before emitting JSON)"
+        super().__init__(detail)
         self.content = content if isinstance(content, str) else ""
+        self.reasoning = reasoning if isinstance(reasoning, str) else ""
+        self.usage = usage if isinstance(usage, dict) else {}
 
 
 def _unique_fields(pairs):
@@ -109,7 +114,11 @@ def local_json(url, timeout, body=None):
             return json.loads(raw)
     except HTTPError as error:
         raise Blocked(f"Local model returned HTTP {error.code}") from error
+    except TimeoutError as error:
+        raise Blocked(f"Local model timed out after {timeout}s at {url}") from error
     except (URLError, OSError, ValueError) as error:
+        if isinstance(getattr(error, "reason", None), TimeoutError) or "timed out" in str(error).lower():
+            raise Blocked(f"Local model timed out after {timeout}s at {url}") from error
         raise Blocked(f"Local model request failed at {url}: {error}") from error
 
 
@@ -163,7 +172,9 @@ class LocalModel:
             "temperature": 0.2,
         }
         effort = reasoning_effort if reasoning_effort is not None else self.reasoning
-        if effort:
+        if effort == "none":
+            body["chat_template_kwargs"] = {"enable_thinking": False}
+        elif effort:
             body["reasoning_effort"] = effort
         tried = []
         last_error = None
@@ -178,7 +189,9 @@ class LocalModel:
             except Blocked as error:
                 last_error = error
                 tried.append(index)
-                if len(tried) >= len(self.urls):
+                # Do not silently burn another full timeout cycle on a read timeout or 4xx error.
+                msg = str(error)
+                if "timed out" in msg or "HTTP 4" in msg or len(tried) >= len(self.urls):
                     raise
             finally:
                 self._release_endpoint(index)
@@ -187,9 +200,11 @@ class LocalModel:
 
         try:
             choice = data["choices"][0]
-            content = choice["message"]["content"]
+            message = choice["message"]
+            content = message.get("content")
+            reasoning = message.get("reasoning_content") or ""
             if choice.get("finish_reason") == "length":
-                raise TruncatedReply(content)
+                raise TruncatedReply(content, reasoning=reasoning, usage=data.get("usage"))
             if choice.get("finish_reason") != "stop" or not isinstance(content, str) or not content.strip():
                 reason = choice.get("finish_reason")
                 raise Blocked(f"Local model did not return complete text (finish reason: {reason!r})")

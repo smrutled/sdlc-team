@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import re
 import shutil
 import subprocess
@@ -20,6 +21,46 @@ from pathlib import Path
 
 
 DEFAULT_MAX_CHARS = 58_000
+
+
+def _silence_pdf_loggers() -> None:
+    for name in ("pypdf", "PyPDF2", "pdfminer", "pdfplumber"):
+        logging.getLogger(name).setLevel(logging.ERROR)
+
+
+def _pypdf_reader(pdf_path: Path):
+    _silence_pdf_loggers()
+    try:
+        from pypdf import PdfReader  # type: ignore
+    except ImportError:
+        from PyPDF2 import PdfReader  # type: ignore
+    return PdfReader(str(pdf_path))
+
+
+def _pypdf_outline(reader) -> list[dict]:
+    items: list[dict] = []
+
+    def walk(nodes, depth=0):
+        for node in nodes:
+            if isinstance(node, list):
+                walk(node, depth + 1)
+                continue
+            title = getattr(node, "title", None)
+            if not title:
+                continue
+            try:
+                page_num = reader.get_destination_page_number(node) + 1
+            except Exception:  # noqa: BLE001
+                page_num = None
+            items.append({"level": depth, "title": str(title).strip(), "page": page_num})
+
+    try:
+        outline = reader.outline
+    except Exception:  # noqa: BLE001
+        return []
+    if outline:
+        walk(outline)
+    return items
 MAX_DOCUMENT_BYTES = 64_000  # Supporting-document byte limit in the runner.
 
 
@@ -114,14 +155,11 @@ def _extract_with_fitz(pdf_path: Path) -> list[str]:
     return pages
 
 
-def _extract_with_pypdf(pdf_path: Path) -> list[str]:
-    try:
-        from pypdf import PdfReader  # type: ignore
-    except ImportError:
-        from PyPDF2 import PdfReader  # type: ignore
-
-    reader = PdfReader(str(pdf_path))
-    return [(page.extract_text() or "").strip() for page in reader.pages]
+def _extract_with_pypdf(pdf_path: Path, page_numbers: list[int] | None = None) -> list[str]:
+    reader = _pypdf_reader(pdf_path)
+    if page_numbers is None:
+        return [(page.extract_text() or "").strip() for page in reader.pages]
+    return [(reader.pages[num - 1].extract_text() or "").strip() for num in page_numbers]
 
 
 def _extract_with_pdfplumber(pdf_path: Path) -> list[str]:
@@ -337,7 +375,7 @@ def extract_pages(pdf_path: Path) -> tuple[str, list[str]]:
             continue
     raise RuntimeError(
         f"Could not extract text from {pdf_path}. "
-        f"Install pypdf (`python -m pip install pypdf`) or pymupdf for full PDF support. "
+        'Install requirements with `python -m pip install -r requirements-pdf.txt` (markitdown[pdf] + pypdf). '
         f"Last error: {last_error}"
     )
 
@@ -383,9 +421,14 @@ def format_whole_markdown(pdf_path: Path, backend: str, pages_label: str, body: 
 
 
 def main() -> int:
+    _silence_pdf_loggers()
     parser = argparse.ArgumentParser(description="Extract UTF-8 Markdown from a PDF for SDLC Team intake")
     parser.add_argument("pdf", type=Path, help="Path to the input PDF file")
-    parser.add_argument("--inspect", action="store_true", help="Print JSON summary (page count and per-page char counts)")
+    parser.add_argument("--inspect", action="store_true", help="Print JSON summary (page count, bookmarks/outline, sample stats)")
+    parser.add_argument("--outline", action="store_true", help="Print full PDF bookmark outline as JSON (use --max-level to filter depth)")
+    parser.add_argument("--max-level", type=int, default=None, help="Maximum bookmark nesting depth for --outline (e.g. 2)")
+    parser.add_argument("--search", help="Case-insensitive substring or regex search across pages; returns matching pages and snippets")
+    parser.add_argument("--max-hits", type=int, default=40, help="Maximum matching pages to return for --search (default: 40)")
     parser.add_argument("--pages", default="all", help="Pages to extract, e.g. '1-3,5' or 'all'")
     parser.add_argument("--output", type=Path, help="Write extracted Markdown to this UTF-8 file (otherwise stdout)")
     parser.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS,
@@ -404,6 +447,116 @@ def main() -> int:
         return 2
 
     has_markitdown = _markitdown_available()
+
+    pypdf_reader = None
+    try:
+        pypdf_reader = _pypdf_reader(pdf_path)
+    except Exception:  # noqa: BLE001
+        pypdf_reader = None
+
+    if args.outline and pypdf_reader is not None:
+        outline = _pypdf_outline(pypdf_reader)
+        if args.max_level is not None:
+            outline = [item for item in outline if item["level"] <= args.max_level]
+        print(json.dumps({"file": pdf_path.name, "page_count": len(pypdf_reader.pages), "outline": outline}, indent=2))
+        return 0
+
+    if args.inspect and pypdf_reader is not None:
+        page_count = len(pypdf_reader.pages)
+        outline = _pypdf_outline(pypdf_reader)
+        summary: dict = {
+            "file": pdf_path.name,
+            "size_bytes": pdf_path.stat().st_size,
+            "backend": "pypdf",
+            "markitdown_available": has_markitdown,
+            "page_count": page_count,
+        }
+        if outline:
+            summary["outline"] = outline[:150]
+            if len(outline) > 150:
+                summary["outline_truncated"] = len(outline)
+        if page_count <= 30:
+            pages = [(page.extract_text() or "").strip() for page in pypdf_reader.pages]
+            summary["total_chars"] = sum(len(t) for t in pages)
+            summary["empty_pages"] = [i + 1 for i, t in enumerate(pages) if not t]
+            summary["pages"] = [{"page": i + 1, "chars": len(t)} for i, t in enumerate(pages)]
+        else:
+            summary["hint"] = "Large PDF: use --search <term> or outline page numbers with --pages <range> to extract targeted sections."
+        print(json.dumps(summary, indent=2))
+        return 0
+
+    if args.search:
+        try:
+            pattern = re.compile(args.search, re.IGNORECASE)
+        except re.error:
+            pattern = re.compile(re.escape(args.search), re.IGNORECASE)
+        if pypdf_reader is not None:
+            pages_iter = ((i + 1, (page.extract_text() or "")) for i, page in enumerate(pypdf_reader.pages))
+            backend = "pypdf"
+        else:
+            try:
+                backend, all_pages = extract_pages(pdf_path)
+            except RuntimeError as error:
+                print(str(error), file=sys.stderr)
+                return 2
+            pages_iter = ((i + 1, text) for i, text in enumerate(all_pages))
+        hits = []
+        for page_num, text in pages_iter:
+            match = pattern.search(text)
+            if not match:
+                continue
+            start = max(0, match.start() - 80)
+            end = min(len(text), match.end() + 120)
+            snippet = re.sub(r"\s+", " ", text[start:end]).strip()
+            hits.append({"page": page_num, "snippet": snippet})
+            if len(hits) >= args.max_hits:
+                break
+        print(json.dumps({"file": pdf_path.name, "backend": backend, "query": args.search, "hits": hits}, indent=2))
+        return 0
+
+    if pypdf_reader is not None and args.pages.strip().lower() != "all":
+        page_count = len(pypdf_reader.pages)
+        try:
+            chosen_nums = parse_page_spec(args.pages, page_count)
+        except ValueError as error:
+            print(str(error), file=sys.stderr)
+            return 2
+        markdown = ""
+        truncated = False
+        used_backend = "pypdf"
+        empty_selected: list[int] = []
+        if has_markitdown:
+            try:
+                with tempfile.TemporaryDirectory(prefix="sdlc-pdf-slice-") as tmp:
+                    sliced = Path(tmp) / pdf_path.name
+                    if _slice_pdf_pages(pdf_path, chosen_nums, sliced):
+                        converted = _markitdown_convert(sliced)
+                        if converted:
+                            used_backend = "markitdown"
+                            label = ", ".join(str(n) for n in chosen_nums)
+                            markdown, truncated = format_whole_markdown(pdf_path, used_backend, label, converted, args.max_chars)
+            except Exception:  # noqa: BLE001
+                markdown = ""
+        if not markdown:
+            sliced_texts = _extract_with_pypdf(pdf_path, chosen_nums)
+            selected = list(zip(chosen_nums, sliced_texts))
+            if all(not text.strip() for _, text in selected):
+                print(f"No extractable text found in pages {args.pages} of {pdf_path.name}.", file=sys.stderr)
+                return 2
+            markdown, truncated = format_markdown(pdf_path, used_backend, selected, args.max_chars)
+            empty_selected = [num for num, text in selected if not text.strip()]
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(markdown, encoding="utf-8", newline="\n")
+            print(json.dumps({
+                "output": str(args.output.resolve()), "backend": used_backend,
+                "pages": chosen_nums, "chars": len(markdown), "truncated": truncated,
+                "empty_pages": empty_selected,
+            }, indent=2))
+        else:
+            sys.stdout.write(markdown)
+        return 0
+
     try:
         backend, pages = extract_pages(pdf_path)
     except RuntimeError as error:
@@ -429,7 +582,7 @@ def main() -> int:
         if not has_markitdown and backend == "stdlib-fallback":
             summary["note"] = (
                 "Used stdlib fallback extractor. Install Microsoft MarkItDown "
-                "(`python -m pip install \"markitdown[pdf]\"`) for best Markdown, tables, and complex fonts."
+                "(`python -m pip install -r requirements-pdf.txt`) for best Markdown, tables, and complex fonts."
             )
         print(json.dumps(summary, indent=2))
         return 0
@@ -445,7 +598,7 @@ def main() -> int:
     markdown = ""
     truncated = False
     used_backend = backend
-    empty_selected: list[int] = []
+    empty_selected = []
 
     if has_markitdown:
         try:
@@ -472,7 +625,7 @@ def main() -> int:
         if all(not text.strip() for _, text in selected):
             print(
                 f"No extractable text found in selected pages of {pdf_path.name} (backend: {backend}). "
-                'Install Microsoft MarkItDown (`python -m pip install "markitdown[pdf]"`) or check if the PDF is scanned.',
+                'Install Microsoft MarkItDown (`python -m pip install -r requirements-pdf.txt`) or check if the PDF is scanned.',
                 file=sys.stderr,
             )
             return 2

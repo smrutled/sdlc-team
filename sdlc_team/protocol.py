@@ -30,7 +30,7 @@ def plan_tasks(response, snapshot, authorized, documents=(), *, criteria_count=N
         if string(task["role"]) not in WORKERS:
             raise Blocked(f"Invalid specialist for {ticket}")
         string(task["title"], 120)
-        criteria = strings(task["acceptance"], 12, 600)
+        criteria = strings(task["acceptance"], 16, 1000, label=f"{ticket}.acceptance")
         if criteria_count is not None:
             covers = task.get("covers")
             if (not isinstance(covers, list) or not covers
@@ -38,7 +38,7 @@ def plan_tasks(response, snapshot, authorized, documents=(), *, criteria_count=N
                     or len(set(covers)) != len(covers)):
                 raise Blocked(f"{ticket}.covers needs unique job.acceptance numbers from 1 to {criteria_count}")
             covered.update(covers)
-        deps = strings(task["depends_on"], 12, 24)
+        deps = strings(task["depends_on"], 12, 24, label=f"{ticket}.depends_on")
         read, write = paths(task["read"]), paths(task["write"])
         if not criteria or not write or len(deps) != len(set(deps)) or any(dep not in prior for dep in deps):
             raise Blocked(f"{ticket} needs criteria, edit paths, and unique dependencies listed earlier in the plan")
@@ -58,10 +58,14 @@ def plan_tasks(response, snapshot, authorized, documents=(), *, criteria_count=N
         for earlier, other in prior.items():
             if earlier in lineage:
                 continue
-            conflicts = (any(overlap(a, b) for a in write for b in other["write"] + other["read"])
-                         or any(overlap(a, b) for a in read for b in other["write"]))
-            if conflicts:
-                raise Blocked(f"{ticket} and {earlier} share paths and must be ordered by a dependency")
+            shared = sorted({
+                a for a in write for b in other["write"] + other["read"] if overlap(a, b)
+            } | {
+                a for a in read for b in other["write"] if overlap(a, b)
+            })
+            if shared:
+                raise Blocked(f"{ticket} and {earlier} share paths ({', '.join(shared)}) and must be ordered "
+                              f"by a dependency (add {earlier!r} to {ticket}.depends_on or avoid editing the same path in parallel)")
         prior[ticket] = task
         ancestors[ticket] = lineage
     if criteria_count is not None:
@@ -78,30 +82,39 @@ def edits(response, original, allowed, *, max_file=MAX_FILE):
     if not isinstance(operations, list) or not 1 <= len(operations) <= 40:
         raise Blocked("Expected 1 to 40 edits")
     updated = dict(original)
-    for edit in operations:
+    for index, edit in enumerate(operations):
         fields(edit, ("op", "path"), ("old", "text"))
         op, path = edit["op"], edit["path"]
         if not isinstance(path, str) or path not in allowed:
-            raise Blocked(f"Edit path {path!r} is outside the assigned write paths. Use only {', '.join(allowed)}")
+            raise Blocked(f"edits[{index}]: edit path {path!r} is outside the assigned write paths. Use only {', '.join(allowed)}")
         current = updated[path]
         if op == "replace":
             fields(edit, ("op", "path", "old", "text"))
             old = string(edit["old"], max_file).replace("\r\n", "\n")
-            if current is None or current.count(old) != 1:
-                raise Blocked(f"The replacement anchor must occur exactly once in {path}")
+            preview = old[:100].replace("\n", "\\n") + ("..." if len(old) > 100 else "")
+            if current is None:
+                raise Blocked(f"edits[{index}] on {path}: replace requires an existing file, but {path} does not exist. Use op 'create'.")
+            occurrences = current.count(old)
+            if occurrences == 0:
+                raise Blocked(f"edits[{index}] on {path}: replacement anchor {preview!r} was not found (0 matches). "
+                              "Match exact text and whitespace from 'files', or use 'delete' then 'create' to rewrite it.")
+            if occurrences > 1:
+                raise Blocked(f"edits[{index}] on {path}: replacement anchor {preview!r} matched {occurrences} times; "
+                              "include more surrounding lines so it occurs exactly once.")
             updated[path] = current.replace(old, edit_text(edit["text"]).replace("\r\n", "\n"), 1)
         elif op == "create":
             fields(edit, ("op", "path", "text"))
             if current is not None:
-                raise Blocked(f"Create requires a new path: {path}")
+                raise Blocked(f"edits[{index}] on {path}: create requires a new path, but {path} already exists. "
+                              "Use op 'replace' with a unique 'old' anchor, or emit 'delete' followed by 'create' to rewrite it.")
             updated[path] = edit_text(edit["text"]).replace("\r\n", "\n")
         elif op == "delete":
             fields(edit, ("op", "path"))
             if current is None:
-                raise Blocked(f"Delete requires an existing file: {path}")
+                raise Blocked(f"edits[{index}] on {path}: delete requires an existing file.")
             updated[path] = None
         else:
-            raise Blocked("The edit operation must be create, replace or delete")
+            raise Blocked(f"edits[{index}]: the edit operation must be create, replace or delete")
         if updated[path] is not None and len(updated[path].encode("utf-8")) > max_file:
             raise Blocked(f"The result for {path} exceeds {max_file} bytes")
     changes = {path: value for path, value in updated.items() if value != original[path]}
