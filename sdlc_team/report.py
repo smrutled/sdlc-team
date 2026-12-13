@@ -9,6 +9,30 @@ from .protocol import review
 from .repository import Snapshot, diff, git, head
 
 
+def check_plan_files(root, board):
+    if not isinstance(board, dict):
+        raise Blocked("Unreadable plan board")
+    for field, filename in (("plan_sha256", "plan.json"), ("summary_sha256", "plan.md")):
+        if field not in board:
+            continue  # Older runs predate one or both fingerprints.
+        path = root / filename
+        if not path.is_file() or digest(path) != board[field]:
+            raise Blocked(f"The saved {filename} no longer matches its board. Generate a fresh plan for approval")
+
+
+def plan_overview(plan):
+    # Include only reviewable scope, not documents, file contents or check arguments.
+    job = plan["job"]
+    checks = []
+    for check in job["checks"]:
+        tests = check.get("ctest", {})
+        checks.append({"name": check["name"], "required_tests": tests.get("required", []),
+                       "must_fail_before_changes": tests.get("baseline_failures", [])})
+    return {"goal": job["goal"], "criteria": job["acceptance"], "checks": checks,
+            "tasks": [{k: task[k] for k in ("id", "role", "title", "depends_on", "write", "covers") if k in task}
+                      for task in plan["tasks"]]}
+
+
 def recent_runs(root, issue=None):
     # Only inspect run directories and one level of named run groups.
     files = [*root.glob("*/board.json"), *root.glob("*/*/board.json")]
@@ -22,7 +46,8 @@ def recent_runs(root, issue=None):
             continue
         if issue and board.get("ticket_id") != issue.upper():
             continue
-        rows.append({"run": str(path.parent), "issue": board.get("ticket_id"),
+        rows.append({"run": str(path.parent), "issue": board.get("ticket_id"), "sample": board.get("sample"),
+                     "project": board.get("project"), "goal": board.get("goal"),
                      "status": board["status"], "base": board.get("base"), "candidate": board.get("candidate")})
         if len(rows) == 15:
             break
@@ -93,6 +118,7 @@ def _mutations(root, attempt, record, snapshot, checks, cases):
 
 
 def check_ready_evidence(root, board):
+    check_plan_files(root, board)
     plan = read_json(root / "plan.json")
     job = plan["job"]
     handoff = read_json(root / "handoff.json")
@@ -105,8 +131,7 @@ def check_ready_evidence(root, board):
             or handoff["source_branch"] != board["branch"] or last["verdict"] != "pass"
             or last["review"] != f"review-{number}.json" or handoff["review"] != last["review"]):
         raise Blocked("Candidate, plan, board or handoff disagree")
-    for filename, expected in (("plan.json", board.get("plan_sha256")),
-                               ("handoff.json", board.get("handoff_sha256")),
+    for filename, expected in (("handoff.json", board.get("handoff_sha256")),
                                (last["review"], last.get("review_sha256"))):
         if expected is not None and digest(root / filename) != expected:
             raise Blocked(f"Saved evidence changed in {filename}")
@@ -143,8 +168,11 @@ def check_ready_evidence(root, board):
     review(verdict, {"job": job, "diff": patch.decode("utf-8", "replace"), "proof": {"checks": logs},
                      "candidate_files": {name: snapshot.read(name) for name in sources}})
     changed = git(repo, "diff", "--name-only", "-z", base, candidate).decode("utf-8").split("\0")
-    return {"changed_files": [name for name in changed if name], "reviewer_assessments": verdict["coverage"],
-            "criteria": job["acceptance"], "qa_cases": cases, "evidence_checked": True}
+    result = {"changed_files": [name for name in changed if name], "reviewer_assessments": verdict["coverage"],
+              "criteria": job["acceptance"], "qa_cases": cases, "evidence_checked": True}
+    if cases:
+        result["planned_mutations"] = [m["name"] for m in checks[-1]["qa"].get("mutations", [])]
+    return result
 
 
 def run_report(root):
@@ -153,15 +181,23 @@ def run_report(root):
         result = {key: board[key] for key in ("status", "ticket_id", "base", "candidate", "tickets")}
         result["run"] = str(root)
         result["evidence_checked"] = False
-        for key in ("error", "questions", "baseline"):
+        if board["status"] == "planned":
+            if (board["attempts"] or board["candidate"] or "baseline" in board
+                    or any(ticket["state"] != "todo" for ticket in board["tickets"].values())):
+                raise Blocked("Plan-only status conflicts with recorded work or checks")
+            result["outcome"] = ("Plan only. No implementation, baseline, build or tests ran in this run. "
+                                 "Every listed test or fault is a requirement. No bug has been reproduced here.")
+        for key in ("error", "questions", "baseline", "project", "goal", "sample",
+                    "provider", "model", "role_models", "role_reasoning_effort"):
             if key in board:
                 result[key] = board[key]
         if board["attempts"]:
             result["last_attempt"] = board["attempts"][-1]
-        if "plan_sha256" in board:
-            if digest(root / "plan.json") != board["plan_sha256"]:
-                raise Blocked("Saved plan no longer matches its board")
+        if "plan_sha256" in board and board["status"] != "ready_for_human_review":
+            check_plan_files(root, board)
             plan = read_json(root / "plan.json")
+            result["plan"] = plan_overview(plan)
+            result["plan_summary_checked"] = "summary_sha256" in board
             if "qa_cases" in plan:
                 result["qa_cases"] = plan["qa_cases"]
                 result["planned_mutations"] = [m["name"] for m in plan["job"]["checks"][-1]["qa"].get("mutations", [])]

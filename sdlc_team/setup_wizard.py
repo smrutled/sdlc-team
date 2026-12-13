@@ -2,7 +2,6 @@ import os
 import shutil
 import subprocess
 import sys
-import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -254,17 +253,9 @@ def configure_project(previous, *, quick=False):
 
 
 def sample_plan(settings_path):
-    runs = settings_path.parent / ".sdlc-runs"
-    checkout = runs / "setup-demos" / uuid.uuid4().hex[:10]
-    examples = TOOLKIT_ROOT / "examples"
-    create = subprocess.run([sys.executable, str(examples / "create_demo.py"), str(checkout)],
-                            cwd=TOOLKIT_ROOT, check=False)
-    if create.returncode:
-        return create.returncode
     return subprocess.run([
-        sys.executable, "-m", "sdlc_team", "run", "--settings", str(settings_path), "--repo", str(checkout),
-        "--runs", str(runs), "--ticket-json", str(examples / "tickets" / "DEMO-12.json"),
-        "--project-profile", str(examples / "utilities-project-profile.json"), "--plan-only",
+        sys.executable, "-m", "sdlc_team", "run", "--settings", str(settings_path),
+        "--provider", read_settings(settings_path)["provider"], "--sample", "DEMO-12", "--plan-only",
     ], cwd=TOOLKIT_ROOT, check=False).returncode
 
 

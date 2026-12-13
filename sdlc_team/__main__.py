@@ -9,6 +9,7 @@ from .common import Blocked, read_json
 from .job import load_job
 from .providers import CopilotModel, LocalModel
 from .repository import project_root
+from .samples import SAMPLES, list_samples, prepare_sample
 from .settings import apply_settings, default_runs, default_settings
 from .workflow import Workflow, export_agents
 
@@ -23,6 +24,8 @@ def parse_args():
     issue = run.add_mutually_exclusive_group()
     issue.add_argument("--ticket-json", type=Path, help="Saved ticket or equivalent MCP result")
     issue.add_argument("--ticket-md", type=Path, help="Local Markdown ticket with acceptance criteria")
+    issue.add_argument("--sample", type=str.upper, choices=SAMPLES,
+                       help="Plan a disposable sample. Only --use-plan or --resume can start its implementation")
     run.add_argument("--project-profile", type=Path, help="Reusable approved project checks and file scope")
     run.add_argument("--document", type=Path, action="append", default=[], help="Supporting Markdown or text file")
     run.add_argument("--runs", type=Path, help="Directory outside the target checkout")
@@ -51,6 +54,7 @@ def parse_args():
     doctor = commands.add_parser("doctor", help="Check local prerequisites without contacting Copilot or building")
     doctor.add_argument("--settings", type=Path)
     doctor.add_argument("--repo", type=Path, help="Check a specific local project instead of the saved project")
+    commands.add_parser("samples", help="List practice projects and check for their build tools locally")
     chat = commands.add_parser("chat", help="Open Copilot CLI with the SDLC Team intake agent")
     chat.add_argument("--settings", type=Path, help="Saved executable path for Copilot CLI")
     status = commands.add_parser("status", help="Print a run's board as JSON")
@@ -79,6 +83,9 @@ def main():
     args = parse_args()
     workflow = None
     try:
+        if args.command == "samples":
+            list_samples()
+            return 0
         if args.command == "setup":
             from .setup_wizard import setup_wizard
 
@@ -109,6 +116,8 @@ def main():
 
             mcp_command(args)
             return 0
+        if args.sample:
+            prepare_sample(args)
         explicit_repo = args.repo is not None
         if explicit_repo:
             args.repo = project_root(args.repo.resolve())
@@ -132,7 +141,8 @@ def main():
         run_dir.mkdir(parents=True)
         print(f"Run directory: {run_dir}", flush=True)
         workflow = Workflow(repo, run_dir, job, args.workers, args.repairs, args.provider, args.model or "auto",
-                            role_models=args.role_models, role_reasoning_effort=args.role_reasoning_efforts)
+                            role_models=args.role_models, role_reasoning_effort=args.role_reasoning_efforts,
+                            sample=args.sample)
         workflow.provider = LocalModel(args) if args.provider == "local" else CopilotModel(args, run_dir)
         workflow.execute(args.plan_only, args.use_plan, resume=args.resume)
         return 0

@@ -17,6 +17,10 @@ You need Git, Python 3.12 or newer and the standalone GitHub Copilot CLI. Use yo
 | GitHub Copilot app | Open the clone as a local folder, choose **This computer** and ask Copilot to use SDLC Team from this folder. |
 | macOS or Linux | In the cloned folder run `python3 -m sdlc_team chat`. |
 
+> Which samples can I try on this computer?
+
+The team checks for build tools locally. It waits for you to pick a project before planning.
+
 > Plan the C++ game sample DEMO-41. Explain what is broken and how you will test the fixes. Wait for me to approve.
 
 This sample uses a disposable project. Building it needs Visual Studio C++ tools, CMake and Ninja on Windows. For a Python-only sample, ask for **DEMO-12** instead.
@@ -40,6 +44,7 @@ Use approved work material only. Planning can send ticket text, documents and pr
 | Get oriented | “Help me get started.” |
 | Check prerequisites | “Check my setup.” |
 | Check progress | “What happened on the latest DEMO-41 run?” |
+| Reopen a plan in a new chat | “Show me the saved DEMO-41 plan, including the files and checks. Don't start work.” |
 | Investigate a failure | “Explain why it stopped. Don't retry yet.” |
 | Challenge a result | “Which tests failed before the fix? Which QA cases caught the injected faults?” |
 | Retry an approved plan | “Resume that run.” |
@@ -66,7 +71,7 @@ Local checks only verify prerequisites. Sign-in, company permissions and a worki
 
 ## Practice tickets
 
-Each sample uses a disposable project. No ticket tracker or Git host connection is needed.
+Each sample uses its own disposable project, even if you have a saved work project. No ticket tracker or Git host connection is needed. You can return to the same plan in a new chat on this machine. If several plans match, choose the one you reviewed. Ask for a revised plan in chat instead of editing the saved files.
 
 | Ticket | Demo |
 | --- | --- |

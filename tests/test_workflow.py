@@ -217,6 +217,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("What success looks like", (planner.run_dir / "plan.md").read_text(encoding="utf-8"))
         self.assertFalse((planner.run_dir / "candidate.bundle").exists())
         self.workflow("use-plan", ScriptedModel(True)).execute(previous=plan)
+        summary = planner.run_dir / "plan.md"
+        original = summary.read_bytes()
+        summary.write_text("Unrelated approval text", encoding="utf-8")
+        with self.assertRaisesRegex(Blocked, "plan.md"):
+            self.workflow("wrong-summary").execute(previous=plan)
+        summary.write_bytes(original)
         different = self.workflow("changed-job")
         different.job["goal"] = "Changed after planning"
         with self.assertRaisesRegex(Blocked, "different base commit or normalized job"):
@@ -239,6 +245,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(report["changed_files"], ["numbers_tool.py", "text_tool.py"])
         self.assertEqual((root / "board.json").read_bytes(), board)
         for path, replacement in [
+            ("plan.md", b"Unrelated scope"),
             ("candidate.diff", b"other patch"),
             ("review-1.json", b'{"verdict":"pass","findings":[],"summary":"Trust me"}'),
             ("proof-1/results.json", b'{"commit":"other","checks":[]}'),

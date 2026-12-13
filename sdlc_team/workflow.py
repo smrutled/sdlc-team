@@ -19,7 +19,7 @@ from .common import (
 from .evidence import digest
 from .job import validate_limits
 from .providers import Completion, TruncatedReply, json_reply
-from .report import check_ready_evidence
+from .report import check_plan_files, check_ready_evidence
 from .repository import Snapshot, checkout_changed, clone, commit_changes, diff, git, head, repo_git_author
 
 
@@ -72,7 +72,7 @@ def export_agents(destination):
 
 class Workflow:
     def __init__(self, repo, run_dir, job, workers, repairs, provider_name, model_name, *,
-                 role_models=None, role_reasoning_effort=None):
+                 role_models=None, role_reasoning_effort=None, sample=None):
         self.repo = repo
         self.run_dir = run_dir
         self.integration = run_dir / "candidate"
@@ -88,8 +88,11 @@ class Workflow:
         key = job.get("ticket_id")
         self.branch = f"sdlc/{key + '-' if key else ''}{run_dir.name}"
         self.board = {"status": "starting", "provider": provider_name, "model": model_name,
+                      "project": repo.name, "goal": job["goal"].splitlines()[0][:160],
                       "ticket_id": key, "branch": self.branch, "base": None, "candidate": None,
                       "tickets": {}, "attempts": []}
+        if sample:
+            self.board["sample"] = sample
         if self.role_models:
             self.board["role_models"] = self.role_models
         if self.role_reasoning_effort:
@@ -169,9 +172,7 @@ class Workflow:
         if previous:
             board_path = previous.with_name("board.json")
             if previous.name == "plan.json" and board_path.is_file():
-                board = read_json(board_path)
-                if not isinstance(board, dict) or ("plan_sha256" in board and digest(previous) != board["plan_sha256"]):
-                    raise Blocked("The saved plan no longer matches its board. Generate a fresh plan for approval")
+                check_plan_files(previous.parent, read_json(board_path))
             saved = read_json(previous)
             fields(saved, ("base", "job", "tasks"), ("version", "job_hash", "qa_cases"))
             version = saved.get("version", 1)
@@ -485,10 +486,12 @@ class Workflow:
         })
         self.write_plan_summary(tasks)
         self.board["plan_sha256"] = digest(self.run_dir / "plan.json")
+        self.board["summary_sha256"] = digest(self.run_dir / "plan.md")
         self.board["tickets"] = {task["id"]: {"state": "todo", "role": task["role"], "title": task["title"]}
                                  for task in tasks}
         if plan_only:
             self.stage("planned")
+            print(f"Review {self.run_dir / 'plan.md'} before approving implementation.", flush=True)
             return
         baseline_tests = self.verify_baseline(base)
         self.implement(tasks, resume)
@@ -597,7 +600,9 @@ class Workflow:
     def write_plan_summary(self, tasks):
         key = self.job.get("ticket_id")
         title = f"{key} {self.job['goal']}" if key else self.job["goal"]
-        lines = [f"# {title}", "", "## What success looks like", ""]
+        project = (f"Disposable practice project for {key}" if self.board.get("sample")
+                   else f"Project folder `{self.repo.name}`")
+        lines = [f"# {title}", "", project, "", "## What success looks like", ""]
         for number, item in enumerate(self.job["acceptance"], 1):
             owners = ", ".join(f"`{task['id']}`" for task in tasks if number in task.get("covers", []))
             lines.append(f"{number}. {item} · {owners or 'Shared context from a legacy plan'}")
@@ -609,7 +614,7 @@ class Workflow:
                 lines.append(f"  - Starts after {dependencies}.")
             lines.append("  - Proposed edit paths " + ", ".join(f"`{path}`" for path in task["write"]))
             lines.extend(f"  - {criterion}" for criterion in task["acceptance"])
-        lines.extend(["", "## Checks", ""])
+        lines.extend(["", "## Planned checks", "", "These are requirements. See the run report for actual results.", ""])
         for check in self.job["checks"]:
             lines.append(f"- {check['name']}")
             config = check.get("ctest", {})

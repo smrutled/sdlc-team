@@ -32,11 +32,18 @@ The runner omits check `env` mappings from model inputs and newly saved plans. A
 Requires Python 3.12+ and Git 2.28+ on Windows, macOS, or Linux. The core runner uses Python's standard library. Run commands from the root of this repository. For enterprise work repos, use `--provider copilot` with your GitHub Copilot subscription. For local toolkit testing, you can pass one or more OpenAI-compatible `--endpoint` URLs (repeatable or comma-separated for concurrent load balancing).
 
 ```sh
-python examples/create_demo.py ../sdlc-demo-desktop --scenario desktop
-python -m sdlc_team run --repo ../sdlc-demo-desktop --ticket-md examples/tickets/DEMO-30.md --project-profile examples/desktop/project-profile.json --runs ../sdlc-runs --provider copilot --plan-only
+python -m sdlc_team samples
+python -m sdlc_team run --sample DEMO-30 --plan-only
+python -m sdlc_team recent --issue DEMO-30
 ```
 
-For local endpoint testing, use the server's advertised model ID from `/v1/models` and pass `--provider local --endpoint http://host:8888/v1 --model MODEL_ID`. Set `SDLC_LOCAL_API_KEY` in the process environment if your local endpoint requires a bearer token. The local output budget defaults to 12,000 tokens and can be set with `--max-output-tokens` (up to 65,536). A reply the local server reports as truncated is retried once with instructions to stay within that budget. Start with `--workers 2` (or higher with multiple endpoints) and adjust for endpoint capacity. For a fast Python-only test, omit `--scenario desktop` and use `--ticket-json examples/tickets/DEMO-12.json --project-profile examples/utilities-project-profile.json`.
+`samples` looks for tools named by the bundled profiles. It does not check sign-in, compiler workloads, SDK versions or whether a build will succeed. A fresh `run --sample` selects the matching ticket and profile, creates an isolated source checkout and stops at a plan. It defaults to Copilot even with saved local development settings. Omit project and ticket paths. Use DEMO-12 for a fast Python example.
+
+Inspect `report <run-directory>` and `plan.md`. The report shows the proposed file scope, dependencies, checks and expected failures. New runs fingerprint both `plan.md` and `plan.json`. A changed or missing file blocks approval reuse and a verified report. These checks detect inconsistent files and cannot authenticate approval.
+
+After approval, use `run --sample DEMO-30 --use-plan <run-directory>/plan.json`. Retry an interrupted implementation recorded as blocked with `run --sample DEMO-30 --resume <blocked-run-directory>`. Keep the same run root, settings and model options. The runner reuses the sample's source checkout and checks the base commit and normalized job against the plan. Keep the entire sample folder, including `source`. Older manually created demos still need their original inputs.
+
+For local endpoint testing, use the server's advertised model ID from `/v1/models` and pass `--provider local --endpoint http://host:8888/v1 --model MODEL_ID`. Set `SDLC_LOCAL_API_KEY` in the process environment if your local endpoint requires a bearer token. The local output budget defaults to 12,000 tokens and can be set with `--max-output-tokens` (up to 65,536). A reply the local server reports as truncated is retried once with instructions to stay within that budget. Start with `--workers 2` (or higher with multiple endpoints) and adjust for endpoint capacity.
 
 ## Use GitHub Copilot on the work machine
 

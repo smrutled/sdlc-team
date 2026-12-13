@@ -28,7 +28,11 @@ def _copy_tree(source_root: Path, dest_root: Path):
             target.write_bytes(source.read_bytes())
 
 
-def create_demo(path, scenario="utilities"):
+def _git(path, *args):
+    subprocess.run(["git", *args], cwd=path, check=True)
+
+
+def create_demo(path, scenario="utilities", *, git=_git):
     path.mkdir(parents=True)
     if scenario == "tideglass":
         _copy_tree(Path(__file__).with_name("tideglass") / "game", path)
@@ -47,10 +51,10 @@ def create_demo(path, scenario="utilities"):
     else:
         for name, content in FILES.items():
             (path / name).write_text(content, encoding="utf-8", newline="\n")
-    subprocess.run(["git", "init", "-b", "main", "--quiet"], cwd=path, check=True)
-    subprocess.run(["git", "add", "--all"], cwd=path, check=True)
-    subprocess.run(["git", "-c", "user.name=SDLC Demo", "-c", "user.email=demo@localhost",
-                    "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Demo baseline"], cwd=path, check=True)
+    git(path, "init", "-b", "main", "--quiet")
+    git(path, "add", "--all")
+    git(path, "-c", "user.name=SDLC Demo", "-c", "user.email=demo@localhost",
+        "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Demo baseline")
 
 
 if __name__ == "__main__":
