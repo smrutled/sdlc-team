@@ -26,7 +26,7 @@ def parse_args():
     run.add_argument("--project-profile", type=Path, help="Reusable approved project checks and file scope")
     run.add_argument("--document", type=Path, action="append", default=[], help="Supporting Markdown or text file")
     run.add_argument("--runs", type=Path, default=Path(".sdlc-runs"), help="Directory outside the target checkout")
-    run.add_argument("--provider", choices=("local", "copilot"))
+    run.add_argument("--provider", choices=("local", "copilot"), help="Defaults to the saved provider or Copilot")
     run.add_argument("--endpoint", action="append", default=None,
                      help="Local OpenAI-compatible API base URL (include /v1; repeatable or comma-separated for load balancing)")
     run.add_argument("--model", help="Local server model ID or a Copilot subscription model ID (default: auto)")

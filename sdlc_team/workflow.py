@@ -28,6 +28,12 @@ def fingerprint(value):
     return sha256(json.dumps(value, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+def job_for_model(job):
+    # Check environment values belong to the verification process only.
+    checks = [{k: v for k, v in check.items() if k != "env"} for check in job["checks"]]
+    return {**job, "checks": checks}
+
+
 def role_prompt(role, editor=False):
     instructions = (ROLE_DIR / f"{role}.md").read_text(encoding="utf-8")
     if editor:
@@ -141,19 +147,27 @@ class Workflow:
     def plan(self, snapshot, previous):
         self.stage("planning")
         documents = self.job.get("documents", {})
+        count = len(self.job["acceptance"])
         if previous:
             saved = read_json(previous)
-            fields(saved, ("base", "job", "tasks"))
-            if saved["base"] != self.board["base"] or saved["job"] != self.job:
+            fields(saved, ("base", "job", "tasks"), ("version", "job_hash"))
+            version = saved.get("version", 1)
+            if type(version) is not int or version not in (1, 2):
+                raise Blocked("Unsupported saved plan version")
+            if "job_hash" in saved:
+                matches = saved["job_hash"] == fingerprint(self.job) and saved["job"] == job_for_model(self.job)
+            else:
+                matches = version == 1 and saved["job"] == self.job
+            if saved["base"] != self.board["base"] or not matches:
                 raise Blocked("The saved plan is tied to a different base commit or normalized job")
-            return protocol.plan_tasks({"tasks": saved["tasks"]}, snapshot, self.job["write_paths"], documents)
+            return protocol.plan_tasks({"tasks": saved["tasks"]}, snapshot, self.job["write_paths"], documents,
+                                       criteria_count=count if version == 2 else None)
         expanded_focus = expand_focus_patterns(self.job["focus"], sorted(snapshot.entries))
         exact_focus = [path for path in self.job["focus"] if path in expanded_focus]
         glob_focus = [path for path in expanded_focus if path not in exact_focus]
-        loaded = list(exact_focus)
         initial_files = snapshot.context(exact_focus, optional_read=glob_focus)
         loaded = list(initial_files.keys())
-        payload = {"job": self.job, "inventory": snapshot.inventory(self.job["focus"]), "files": initial_files}
+        payload = {"job": job_for_model(self.job), "inventory": snapshot.inventory(self.job["focus"]), "files": initial_files}
         for turn in (1, 2, 3):
             def validate(response):
                 if "questions" in response:
@@ -169,7 +183,8 @@ class Workflow:
                     tracked = [path for path in requested if path not in documents or path in snapshot.entries]
                     snapshot.context(list(dict.fromkeys(loaded + tracked)))
                     return response
-                return {"tasks": protocol.plan_tasks(response, snapshot, self.job["write_paths"], documents)}
+                return {"tasks": protocol.plan_tasks(response, snapshot, self.job["write_paths"], documents,
+                                                     criteria_count=count)}
 
             result = self.ask("chief", f"intake-{turn}", payload, validate)
             if "questions" in result:
@@ -188,7 +203,11 @@ class Workflow:
 
     def draft(self, task, files, documents, resume):
         name = f"work-{task['id']}"
-        payload = {"ticket": task, "files": files, "documents": documents}
+        criteria = self.job["acceptance"]
+        # Older approved plans did not assign individual criteria to tickets.
+        numbers = task.get("covers", range(1, len(criteria) + 1))
+        requirements = [{"criterion": n, "text": criteria[n - 1]} for n in numbers]
+        payload = {"ticket": task, "files": files, "documents": documents, "requirements": requirements}
         role = task["role"]
         provider = self.board["provider"]
         model = self.role_models.get(role, self.board["model"])
@@ -325,7 +344,10 @@ class Workflow:
             raise Blocked("The target repo has uncommitted changes. Use a clean checkout of the intended base")
         clone(self.repo, self.integration, base, self.branch, preserve_lfs=self.job.get("git_lfs"))
         tasks = self.plan(self._snapshot(self.integration), previous)
-        write_json(self.run_dir / "plan.json", {"base": base, "job": self.job, "tasks": tasks})
+        write_json(self.run_dir / "plan.json", {
+            "version": 2 if "covers" in tasks[0] else 1,
+            "base": base, "job": job_for_model(self.job), "job_hash": fingerprint(self.job), "tasks": tasks,
+        })
         self.write_plan_summary(tasks)
         self.board["tickets"] = {task["id"]: {"state": "todo", "role": task["role"], "title": task["title"]}
                                  for task in tasks}
@@ -377,7 +399,7 @@ class Workflow:
             candidate_files = snapshot.context([], all_writes)
             repair_files = snapshot.context([], all_writes, optional_read=read_context_paths)
             context_files = {path: content for path, content in repair_files.items() if path not in candidate_files}
-            payload = {"job": self.job, "proof": evidence,
+            payload = {"job": job_for_model(self.job), "proof": evidence,
                        "diff": patch.decode("utf-8", "replace"), "plan": tasks}
             repair_payload = {**payload, "write_paths": all_writes, "files": repair_files}
             if not failed:
@@ -412,7 +434,9 @@ class Workflow:
         key = self.job.get("ticket_id")
         title = f"{key} {self.job['goal']}" if key else self.job["goal"]
         lines = [f"# {title}", "", "## What success looks like", ""]
-        lines.extend(f"- {item}" for item in self.job["acceptance"])
+        for number, item in enumerate(self.job["acceptance"], 1):
+            owners = ", ".join(f"`{task['id']}`" for task in tasks if number in task.get("covers", []))
+            lines.append(f"{number}. {item} · {owners or 'Shared context from a legacy plan'}")
         lines.extend(["", "## Proposed work", ""])
         for task in tasks:
             lines.append(f"- `{task['id']}` {task['title']} ({task['role']})")
@@ -420,6 +444,7 @@ class Workflow:
                 dependencies = ", ".join(f"`{item}`" for item in task["depends_on"])
                 lines.append(f"  - Starts after {dependencies}.")
             lines.append("  - Proposed edit paths " + ", ".join(f"`{path}`" for path in task["write"]))
+            lines.extend(f"  - {criterion}" for criterion in task["acceptance"])
         lines.extend(["", "## Checks", ""])
         lines.extend(f"- {check['name']}" for check in self.job["checks"])
         lines.extend(["", f"Base commit `{self.board['base']}`.", ""])
@@ -481,8 +506,11 @@ class Workflow:
         git(self.integration, "bundle", "create", str(self.run_dir / "candidate.bundle"), self.branch, f"^{base}")
         lines = [f"# {title}", "", "## Changes", ""]
         lines.extend(f"- {task['title']}" for task in tasks)
-        lines.extend(["", "## Acceptance criteria", ""])
-        lines.extend(f"- {item}" for item in self.job["acceptance"])
+        lines.extend(["", "## Acceptance criteria and review evidence", ""])
+        for item in sorted(verdict["coverage"], key=lambda entry: entry["criterion"]):
+            number = item["criterion"]
+            lines.append(f"{number}. {self.job['acceptance'][number - 1]}")
+            lines.append(f"   - {item['explanation']} (`{item['source']}`)")
         lines.extend(["", "## Verification", "", f"- Candidate commit `{commit}`", f"- Base commit `{base}`",
                       f"- Independent review passed. {verdict['summary']}"])
         for check in record["checks"]:

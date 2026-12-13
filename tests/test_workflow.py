@@ -16,7 +16,7 @@ from sdlc_team.workflow import Workflow, export_agents
 
 def ticket(task_id, path, depends_on=(), read=()):
     return {"id": task_id, "role": "feature-dev", "title": f"Update {path}", "acceptance": ["Matches the request"],
-            "depends_on": list(depends_on), "read": list(read), "write": [path]}
+            "covers": [1], "depends_on": list(depends_on), "read": list(read), "write": [path]}
 
 
 class ScriptedModel:
@@ -56,8 +56,12 @@ class ScriptedModel:
         elif role.startswith("You are CHECKER"):
             if any(check["exit_code"] != 0 for check in data["proof"]["checks"]):
                 raise AssertionError("Independent review should receive a candidate with passing checks")
-            result = {"summary": "Reviewed", "verdict": "pass", "findings": []}
+            result = {"summary": "Reviewed", "verdict": "pass", "findings": [], "coverage": [
+                {"criterion": 1, "source": "check:Unittest", "quote": "OK",
+                 "explanation": "The existing test suite completed successfully."}
+            ]}
             if not self.reviewer_passes:
+                del result["coverage"]
                 result.update(verdict="changes_requested", findings=[{"location": "numbers_tool.py",
                                                                      "problem": "A blocking review finding",
                                                                      "quote": "return 2 * value"}])
@@ -196,9 +200,76 @@ class WorkflowTests(unittest.TestCase):
         first = ticket("first", "numbers_tool.py")
         second = ticket("second", "text_tool.py", read=["numbers_tool.py"])
         with self.assertRaisesRegex(Blocked, "must be ordered"):
-            plan_tasks({"tasks": [first, second]}, Snapshot(self.repo), [])
+            plan_tasks({"tasks": [first, second]}, Snapshot(self.repo), [], criteria_count=1)
         second["depends_on"] = ["first"]
-        self.assertEqual(len(plan_tasks({"tasks": [first, second]}, Snapshot(self.repo), [])), 2)
+        self.assertEqual(len(plan_tasks({"tasks": [first, second]}, Snapshot(self.repo), [], criteria_count=1)), 2)
+
+    def test_criteria_follow_tickets_and_reviews_need_matching_evidence(self):
+        class TraceModel(ScriptedModel):
+            def complete(self, role, payload):
+                data = json.loads(payload)
+                if "verification-only" in payload:
+                    raise AssertionError("Check environment reached a model")
+                result = json.loads(super().complete(role, payload))
+                if "tasks" in result:
+                    if "validation_error" in data:
+                        result["tasks"][1]["covers"] = [2]
+                elif "ticket" in data:
+                    received[data["ticket"]["id"]] = data["requirements"]
+                elif "verdict" in result:
+                    result["coverage"].append({
+                        "criterion": 2, "source": "file:text_tool.py",
+                        "quote": "return text.strip()" if "validation_error" in data else "return 2 * value",
+                        "explanation": "The existing strip_spaces helper still strips surrounding whitespace.",
+                    })
+                return json.dumps(result)
+
+        received = {}
+        run = self.workflow("trace", TraceModel(), repairs=1)
+        run.job["acceptance"].append("Preserve whitespace trimming")
+        run.job["checks"][0]["env"] = {"BUILD_LABEL": "verification-only"}
+        run.execute()
+        self.assertEqual(received, {
+            "first": [{"criterion": 1, "text": "Existing tests pass"}],
+            "second": [{"criterion": 2, "text": "Preserve whitespace trimming"}],
+        })
+        self.assertTrue((run.run_dir / "invalid-intake-1-1.txt").exists())
+        self.assertTrue((run.run_dir / "invalid-review-2-1.txt").exists())
+        self.assertIn("2. Preserve whitespace trimming · `second`", (run.run_dir / "plan.md").read_text("utf-8"))
+        self.assertIn("file:text_tool.py", (run.run_dir / "pull-request.md").read_text("utf-8"))
+        plan = run.run_dir / "plan.json"
+        self.assertNotIn("verification-only", plan.read_text("utf-8"))
+        changed = self.workflow("changed-env")
+        changed.job["acceptance"].append("Preserve whitespace trimming")
+        changed.job["checks"][0]["env"] = {"BUILD_LABEL": "changed"}
+        with self.assertRaisesRegex(Blocked, "normalized job"):
+            changed.execute(previous=plan)
+
+    def test_missing_review_coverage_cannot_produce_a_handoff(self):
+        class GenericReview(ScriptedModel):
+            def complete(self, role, payload):
+                if role.startswith("You are CHECKER"):
+                    return json.dumps({"verdict": "pass", "summary": "Looks good", "findings": []})
+                return super().complete(role, payload)
+
+        run = self.workflow("incomplete-review", GenericReview(True))
+        with self.assertRaisesRegex(Blocked, "coverage array"):
+            run.execute()
+        self.assertFalse((run.run_dir / "candidate.bundle").exists())
+        self.assertTrue((run.run_dir / "invalid-review-1-2.txt").exists())
+
+    def test_legacy_plan_can_be_reused_but_new_plans_require_valid_coverage(self):
+        run = self.workflow("plan-validation", ScriptedModel(True))
+        task = ticket("first", "numbers_tool.py")
+        snapshot = Snapshot(self.repo)
+        for covers in ([], [0], [2], [1, 1], [True], ["1"], None):
+            with self.subTest(covers=covers), self.assertRaisesRegex(Blocked, "covers"):
+                plan_tasks({"tasks": [{**task, "covers": covers}]}, snapshot, [], criteria_count=1)
+        del task["covers"]
+        legacy = self.root / "old-plan.json"
+        write_json(legacy, {"job": run.job, "base": self.original_commit, "tasks": [task]})
+        run.execute(previous=legacy)
+        self.assertEqual(run.board["status"], "ready_for_human_review")
 
     def test_worker_receives_selected_supporting_document(self):
         workflow = self.workflow("document", ScriptedModel(first_candidate_passes=True, uses_document=True))

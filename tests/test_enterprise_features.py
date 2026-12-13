@@ -183,7 +183,7 @@ class EnterpriseFeatureTests(unittest.TestCase):
                 if role.startswith("You are CHIEF"):
                     return json.dumps({"tasks": [{
                         "id": "fix-num", "role": "feature-dev", "title": "Adjust double",
-                        "acceptance": ["Matches contract"], "depends_on": [],
+                        "acceptance": ["Matches contract"], "covers": [1], "depends_on": [],
                         "read": ["test_numbers.py"], "write": ["numbers_tool.py"],
                     }]})
                 if role.startswith("You are FEATURE_DEV"):
@@ -203,7 +203,9 @@ class EnterpriseFeatureTests(unittest.TestCase):
                     }]})
                 if role.startswith("You are CHECKER"):
                     self.checker_saw_context = "test_numbers.py" in data.get("context_files", {})
-                    return json.dumps({"verdict": "pass", "summary": "Verified against read-only tests", "findings": []})
+                    return json.dumps({"verdict": "pass", "summary": "Verified against read-only tests", "findings": [],
+                                       "coverage": [{"criterion": 1, "source": "check:Unittest", "quote": "OK",
+                                                     "explanation": "The unit tests passed."}]})
                 raise AssertionError(f"Unexpected role: {role[:40]}")
 
         run_dir = self.root / "ctx-run"

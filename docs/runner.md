@@ -18,6 +18,14 @@ For chat setup, start with [the quick start](../README.md). Run commands in this
 
 The model never supplies the commands the runner executes. The runner verifies the candidate commit in a fresh clone. It sends failures straight to the repair specialist when the repair budget allows and requests independent review once every required check exits zero. A review finding can also trigger a repair. Each repair creates a new commit and starts a fresh verification round. A task's `done` state means checks and independent review passed and the change is awaiting human review.
 
+### Trace requirements through a run
+
+1. `plan.md` lists each acceptance criterion with its assigned tickets. New plans use `version: 2` in `plan.json`. Each task's `covers` list references the original acceptance criteria by number, starting at 1. The runner rejects gaps and invalid numbers. A criterion may span several tickets.
+2. Workers see the exact text of their assigned criteria alongside their ticket and selected context. Older plans without mappings remain usable. Workers on those plans receive all criteria as context. A change to the worker prompt or inputs causes the runner to regenerate the draft on resume.
+3. A passing `review-N.json` must have one `coverage` entry per criterion, with its number, an explanation, a source and a verbatim quote. The runner checks the quote against that specific file, the diff or the named check's output excerpt. It retries invalid responses within a fixed budget and blocks the handoff if validation still fails. The pull request draft summarizes the explanations and sources. A person still needs to judge whether each quote supports the conclusion.
+
+The runner omits check `env` mappings from model inputs and newly saved plans. A fingerprint of the full normalized job still detects changes to the check environment when reusing a plan. Keep credentials out of command arguments, documents and check output, which may appear in prompts and artifacts.
+
 ## Try it locally (development testing)
 
 Requires Python 3.12+ and Git 2.28+ on Windows, macOS, or Linux. The core runner uses Python's standard library. Run commands from the root of this repository. For enterprise work repos, use `--provider copilot` with your GitHub Copilot subscription. For local toolkit testing, you can pass one or more OpenAI-compatible `--endpoint` URLs (repeatable or comma-separated for concurrent load balancing).

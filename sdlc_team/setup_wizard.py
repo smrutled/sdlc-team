@@ -170,7 +170,8 @@ def choose_copilot_role_models(executable, previous):
         "Try Luna, MAI Code 2 Flash, and Haiku 5.5 (requires Haiku in the CLI)",
         "Choose a model for each role from my Copilot account",
     ]
-    if previous.get("role_models") or previous.get("model", "auto") != "auto":
+    saved_options = ("model", "role_models", "reasoning_effort", "role_reasoning_effort")
+    if any(previous.get(key) for key in saved_options[1:]) or previous.get("model", "auto") != "auto":
         options.append("Keep my current model assignments")
     while True:
         selection = choose("Which models should the team use for each role?", options, default=5 if len(options) == 5 else 1)
@@ -180,7 +181,7 @@ def choose_copilot_role_models(executable, previous):
         if custom is not None:
             return custom
     if selection == 5:
-        return {key: previous[key] for key in ("model", "role_models") if key in previous}
+        return {key: previous[key] for key in saved_options if key in previous}
     if selection == 1:
         return {}
     preset = read_settings(TOOLKIT_ROOT / "examples" / "copilot-role-models.json")

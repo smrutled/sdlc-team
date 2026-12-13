@@ -32,23 +32,27 @@ class TruncatedReply(Blocked):
         self.content = content if isinstance(content, str) else ""
 
 
+def _unique_fields(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise Blocked(f"Duplicate JSON field {key[:80]!r}. Return each field exactly once")
+        value[key] = item
+    return value
+
+
 def json_reply(raw):
     text = LEADING_THINK_BLOCK.sub("", raw).strip()
     fenced = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", text, re.IGNORECASE | re.DOTALL)
     candidate = fenced[1].strip() if fenced else text
     try:
-        result = json.loads(candidate)
-    except ValueError:
-        fenced_inner = re.search(r"```(?:json)?\s*\n(.*?)\n```", text, re.IGNORECASE | re.DOTALL)
-        if fenced_inner:
-            result = json.loads(fenced_inner[1].strip())
-        else:
-            start = text.find("{")
-            end = text.rfind("}")
-            if start != -1 and end > start:
-                result = json.loads(text[start:end + 1])
-            else:
-                raise
+        result = json.loads(candidate, object_pairs_hook=_unique_fields)
+    except json.JSONDecodeError:
+        # Tolerate prose around one object, never pick one of several proposed answers.
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            raise
+        result = json.loads(text[start:end + 1], object_pairs_hook=_unique_fields)
     if not isinstance(result, dict):
         raise Blocked("The model must return one JSON object")
     return result
@@ -286,7 +290,8 @@ def copilot_models(executable):
 
 
 def copilot_events(output):
-    for line in output.splitlines():
+    # Other Unicode line separators can occur inside a JSON string.
+    for line in output.split("\n"):
         try:
             event = json.loads(line)
         except ValueError:
@@ -300,19 +305,25 @@ def copilot_completion(output, requested):
     answer = None
     completed_model = None
     for event_type, data in copilot_events(output):
+        if event_type == "session.error":
+            detail = str(data.get("message", "Unknown session error"))[-1800:]
+            raise Blocked(f"Copilot CLI session failed. {detail}")
         if event_type == "model.call_final_result":
             if data.get("isByok") is True:
                 raise Blocked("Copilot reported a custom provider in subscription mode")
             if isinstance(data.get("model"), str):
                 completed_model = data["model"]
-        if (event_type == "assistant.message" and data.get("phase") in {None, "final_answer"}
+        if (event_type == "assistant.message" and data.get("phase") in (None, "final_answer")
                 and not data.get("toolRequests") and isinstance(data.get("content"), str)):
-            answer = data
+            if data.get("phase") == "final_answer" or not answer or answer.get("phase") is None:
+                answer = data
     if answer is None:
         raise Blocked("Copilot CLI did not return a final answer event")
     reported = completed_model or answer.get("model")
     if requested != "auto" and reported != requested:
         raise Blocked(f"Copilot requested {requested!r}, but reported {reported!r}. Check model access with /model")
+    if requested != "auto" and answer.get("model") and answer["model"] != requested:
+        raise Blocked(f"Copilot requested {requested!r}, but the final answer reported {answer['model']!r}")
     return Completion(answer["content"], reported if isinstance(reported, str) else None)
 
 

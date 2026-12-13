@@ -72,6 +72,20 @@ class SetupWizardTests(unittest.TestCase):
         })
         models.assert_called_once_with("copilot.exe")
 
+    def test_no_provider_defaults_to_subscription(self):
+        args = Namespace(settings=None, provider=None, endpoint=None, model=None, copilot_exe=None,
+                         repo=self.root, project_profile=None)
+        apply_settings(args)
+        self.assertEqual((args.provider, args.copilot_exe, args.endpoints), ("copilot", "copilot", []))
+
+    def test_keep_assignments_preserves_reasoning_efforts(self):
+        saved = {"provider": "copilot", "model": "mai-code-2", "reasoning_effort": "medium",
+                 "role_reasoning_effort": {"checker": "high"}}
+        write_json(self.settings, saved)
+        with patch("sdlc_team.setup_wizard.find_copilot", return_value="copilot.exe"):
+            self.assertEqual(self.run_wizard(["1", "n", "", "n", "1", "n", "y", "n"]), 0)
+        self.assertEqual(read_settings(self.settings), {**saved, "copilot_exe": "copilot.exe"})
+
     def test_unavailable_copilot_catalog_returns_to_model_menu(self):
         with (patch("sdlc_team.setup_wizard.find_copilot", return_value="copilot.exe"),
               patch("sdlc_team.setup_wizard.copilot_models", side_effect=Blocked("Check sign-in with /model."))):

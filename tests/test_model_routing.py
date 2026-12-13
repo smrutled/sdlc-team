@@ -4,7 +4,7 @@ from subprocess import CompletedProcess
 from unittest.mock import patch
 
 from sdlc_team.common import Blocked
-from sdlc_team.providers import Completion, CopilotModel, copilot_catalog, copilot_completion
+from sdlc_team.providers import Completion, CopilotModel, copilot_catalog, copilot_completion, json_reply
 
 
 def event(event_type, **data):
@@ -28,6 +28,30 @@ class CopilotCatalogTests(unittest.TestCase):
 
 
 class CopilotModelEvidenceTests(unittest.TestCase):
+    def test_session_error_invalidates_an_earlier_message_even_on_successful_exit(self):
+        output = "\n".join([event("assistant.message", content="{}"), event("session.error", message="Quota limit")])
+        with self.assertRaisesRegex(Blocked, "Quota limit"):
+            copilot_completion(output, "auto")
+
+    def test_explicit_final_answer_wins_over_unphased_messages(self):
+        final = json.dumps({"type": "assistant.message", "data": {"phase": "final_answer",
+                            "content": "one\u2028two", "model": "pinned"}}, ensure_ascii=False)
+        output = final + "\n" + event("assistant.message", content="ignored")
+        self.assertEqual(copilot_completion(output, "pinned"), Completion("one\u2028two", "pinned"))
+
+    def test_conflicting_final_answer_model_cannot_pass_a_pinned_call(self):
+        output = "\n".join([event("assistant.message", phase="final_answer", content="{}", model="other"),
+                            event("model.call_final_result", model="pinned")])
+        with self.assertRaisesRegex(Blocked, "final answer reported"):
+            copilot_completion(output, "pinned")
+
+    def test_ambiguous_json_answers_are_rejected(self):
+        with self.assertRaisesRegex(Blocked, "Duplicate JSON field"):
+            json_reply('{"edits":[{"path":"one","path":"two"}]}')
+        with self.assertRaises(ValueError):
+            json_reply('```json\n{"first":1}\n```\n```json\n{"second":2}\n```')
+        self.assertEqual(json_reply('Answer follows.\n```json\n{"one":1}\n```'), {"one": 1})
+
     def test_returns_final_answer_and_the_completed_model(self):
         output = "\n".join([
             event("session.start", selectedModel="auto"),

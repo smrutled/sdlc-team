@@ -19,7 +19,9 @@ Setup also offers to enable desktop (`computer-use`, for WPF/MFC Windows apps) a
 1. **Open Copilot CLI, VS Code, or Visual Studio 2026.** Double-click **Start SDLC Team.cmd** for terminal Copilot CLI alongside Visual Studio 2026, use Copilot Chat in VS Code, or start a session on **This computer** in the GitHub Copilot app. Open this toolkit as a local folder for a demo, or open the local checkout of the project you want to change.
 2. **Choose `sdlc-intake`** from the `sdlc-team` plugin. If you opened this toolkit folder, you can also ask the main agent to use **SDLC Team** by name.
 3. **Give it a ticket.** Paste a ticket ID, attach a Markdown or JSON ticket, or describe what you want in plain language. The agent will ask only for missing information it needs to plan the work.
-4. **Review the plan.** Say **Run this plan** when it looks right, or describe what you want changed. After the run, the agent shares the results and the pull request draft, if the checks pass.
+4. **Review the plan.** Check which tickets cover each numbered acceptance criterion and which files they can change. Say **Run this plan** when it looks right, or describe what you want changed. The pull request draft includes the reviewer's evidence for each criterion after the checks and independent review pass.
+
+For repeatable runs, choose a specific subscription model for the team default in setup and keep the same role assignments. Auto can select a different model between calls. A pinned model keeps the selection stable, though generated edits can still vary. The runner checks that the CLI reports the requested model, enforces the approved file scope, and verifies review quotes against the supplied files, diff, or check output.
 
 If a run is blocked, the agent can show which tickets finished and why others stopped. To retry the same approved plan, say **Resume that run**. Matching drafts are reused and the checks and review run again.
 

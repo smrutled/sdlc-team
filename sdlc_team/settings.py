@@ -59,9 +59,7 @@ def read_settings(path):
 def apply_settings(args):
     values = read_settings(args.settings) if args.settings else {}
     saved_provider = values.get("provider")
-    args.provider = args.provider or saved_provider
-    if not args.provider:
-        raise Blocked("Choose --provider or use --settings with a file from the setup wizard")
+    args.provider = args.provider or saved_provider or "copilot"
     if args.provider == saved_provider:
         for option in ("model", "copilot_exe", "reasoning_effort"):
             if getattr(args, option, None) is None and option in values:
