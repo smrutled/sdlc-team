@@ -105,8 +105,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse((run / "review-1.json").exists())
         self.assertEqual(read_json(run / "review-2.json")["verdict"], "pass")
         self.assertIn("review deferred until checks pass", (run / "run-summary.md").read_text(encoding="utf-8"))
-        self.assertTrue((run / "pull-request.md").is_file())
+        self.assertTrue((run / "handoff.md").is_file())
         git(self.repo, "bundle", "verify", str(run / "candidate.bundle"))
+        # Exercise the same handoff with an ordinary bare remote and a nondefault name.
+        remote = self.root / "reviews.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.repo, "remote", "add", "reviews", str(remote))
+        git(self.repo, "push", "reviews", "HEAD:refs/heads/base")
+        handoff = read_json(run / "handoff.json")
+        source = "refs/heads/" + handoff["source_branch"]
+        git(self.repo, "fetch", str(run / "candidate.bundle"), f"{source}:{source}")
+        git(self.repo, "push", "reviews", f"{source}:{source}")
+        self.assertEqual(git(remote, "rev-parse", source).decode().strip(), handoff["verified_commit"])
+        self.assertEqual(git(remote, "rev-parse", "refs/heads/base").decode().strip(), self.original_commit)
         self.assertEqual(head(self.repo), self.original_commit)
         self.assertEqual(git(self.repo, "status", "--porcelain"), b"")
 
@@ -122,7 +133,7 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, "Required checks failed.*Unittest"):
             workflow.execute()
         self.assertNotIn("verdict", workflow.board["attempts"][0])
-        self.assertFalse((workflow.run_dir / "pull-request.md").exists())
+        self.assertFalse((workflow.run_dir / "handoff.md").exists())
 
     def test_check_launch_error_links_evidence_and_skips_models(self):
         workflow = self.workflow("missing-executable", ScriptedModel(True), repairs=1)
@@ -250,7 +261,7 @@ class WorkflowTests(unittest.TestCase):
             ("review-1.json", b'{"verdict":"pass","findings":[],"summary":"Trust me"}'),
             ("proof-1/results.json", b'{"commit":"other","checks":[]}'),
             ("proof-1/check-1.log", b"no matching quote"),
-            ("pull-request.md", b"Claim unsupported results"),
+            ("handoff.md", b"Claim unsupported results"),
         ]:
             file = root / path
             original = file.read_bytes()
@@ -310,7 +321,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue((run.run_dir / "invalid-intake-1-1.txt").exists())
         self.assertTrue((run.run_dir / "invalid-review-2-1.txt").exists())
         self.assertIn("2. Preserve whitespace trimming · `second`", (run.run_dir / "plan.md").read_text("utf-8"))
-        self.assertIn("file:text_tool.py", (run.run_dir / "pull-request.md").read_text("utf-8"))
+        self.assertIn("file:text_tool.py", (run.run_dir / "handoff.md").read_text("utf-8"))
         plan = run.run_dir / "plan.json"
         self.assertNotIn("verification-only", plan.read_text("utf-8"))
         changed = self.workflow("changed-env")

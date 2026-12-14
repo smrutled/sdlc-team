@@ -22,6 +22,7 @@ def parse_args():
     run.add_argument("--settings", type=Path, help="Local defaults saved by the setup wizard")
     run.add_argument("--job", type=Path, help="JSON goal and acceptance criteria. Optional if the ticket includes criteria")
     issue = run.add_mutually_exclusive_group()
+    issue.add_argument("--ticket", type=Path, help="Ticket file (.json, .md or .markdown), with or without an ID")
     issue.add_argument("--ticket-json", type=Path, help="Saved ticket or equivalent MCP result")
     issue.add_argument("--ticket-md", type=Path, help="Local Markdown ticket with acceptance criteria")
     issue.add_argument("--sample", type=str.upper, choices=SAMPLES,
@@ -66,7 +67,8 @@ def parse_args():
     status.add_argument("run_dir", type=Path)
     recent = commands.add_parser("recent", help="Find recent local runs, optionally by ticket")
     recent.add_argument("--runs", type=Path)
-    recent.add_argument("--issue")
+    recent.add_argument("--ticket-id", "--issue", dest="issue")
+    recent.add_argument("--source", help="Select the ticket source when different projects reuse an ID")
     report = commands.add_parser("report", help="Check saved run evidence and summarize it for chat")
     report.add_argument("run_dir", type=Path)
     agents = commands.add_parser("export-agents", help="Write native Copilot custom agent profiles")
@@ -77,8 +79,11 @@ def parse_args():
         command.add_argument("--config", type=Path, required=True, help="MCP config JSON")
         command.add_argument("--server", required=True, help="Server name from the config")
     ticket.add_argument("--tool", required=True, help="Exact ticket read tool from mcp-tools")
-    ticket.add_argument("--issue", required=True)
-    ticket.add_argument("--key-arg", default="issue_key", help="Argument that carries the ticket ID")
+    ticket.add_argument("--ticket-id", "--issue", required=True, dest="ticket_id")
+    ticket.add_argument("--id-arg", default="id", help="Read tool argument for the ticket ID")
+    ticket.add_argument("--id-type", choices=("string", "integer"), default="string")
+    ticket.add_argument("--id-field", help="Response field to compare to the requested ID")
+    ticket.add_argument("--source", help="Local tracker/project label for run history")
     ticket.add_argument("--arguments", type=Path, help="Optional JSON file with additional tool arguments")
     ticket.add_argument("--output", type=Path, required=True, help="Output JSON for run --ticket-json")
     return parser.parse_args()
@@ -128,7 +133,7 @@ def main():
         if args.command in ("recent", "report"):
             from .report import recent_runs, run_report
 
-            result = (recent_runs((args.runs or default_runs()).resolve(), args.issue)
+            result = (recent_runs((args.runs or default_runs()).resolve(), args.issue, args.source)
                       if args.command == "recent" else run_report(args.run_dir.resolve()))
             print(json.dumps(result, indent=2, ensure_ascii=True))
             return 0
@@ -142,6 +147,14 @@ def main():
             return 0
         if args.sample:
             prepare_sample(args)
+        if args.ticket:
+            suffix = args.ticket.suffix.casefold()
+            if suffix == ".json":
+                args.ticket_json = args.ticket
+            elif suffix in {".md", ".markdown"}:
+                args.ticket_md = args.ticket
+            else:
+                raise Blocked("Use --ticket for .json or .md files, or specify --ticket-json or --ticket-md")
         explicit_repo = args.repo is not None
         if explicit_repo:
             args.repo = project_root(args.repo.resolve())

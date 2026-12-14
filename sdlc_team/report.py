@@ -35,7 +35,7 @@ def plan_overview(plan):
                       for task in plan["tasks"]]}
 
 
-def recent_runs(root, issue=None):
+def recent_runs(root, issue=None, source=None):
     # Only inspect run directories and one level of named run groups.
     files = [*root.glob("*/board.json"), *root.glob("*/*/board.json")]
     rows = []
@@ -46,9 +46,13 @@ def recent_runs(root, issue=None):
             continue
         if not isinstance(board, dict) or not {"status", "branch", "tickets"} <= board.keys():
             continue
-        if issue and board.get("ticket_id") != issue.upper():
+        identifier = board.get("ticket_id")
+        if source and board.get("ticket_source") != source:
             continue
-        rows.append({"run": str(path.parent), "issue": board.get("ticket_id"), "sample": board.get("sample"),
+        if issue and (not isinstance(identifier, str) or identifier.casefold() != issue.casefold()):
+            continue
+        rows.append({"run": str(path.parent), "ticket_id": identifier, "ticket_source": board.get("ticket_source"),
+                     "sample": board.get("sample"),
                      "project": board.get("project"), "goal": board.get("goal"),
                      "status": board["status"], "base": board.get("base"), "candidate": board.get("candidate")})
         if len(rows) == 15:
@@ -137,8 +141,13 @@ def check_ready_evidence(root, board):
                                (last["review"], last.get("review_sha256"))):
         if expected is not None and digest(root / filename) != expected:
             raise Blocked(f"Saved evidence changed in {filename}")
-    if handoff["description"] != (root / "pull-request.md").read_text(encoding="utf-8"):
-        raise Blocked("Pull request draft and handoff disagree")
+    summary = "handoff.md" if "ticket_id" in board else "pull-request.md"
+    if handoff["description"] != (root / summary).read_text(encoding="utf-8"):
+        raise Blocked("Review summary and handoff disagree")
+    if any(board.get(k) != job.get(k) or handoff.get(k) != job.get(k) for k in ("ticket_id", "ticket_source")):
+        raise Blocked("Ticket identity differs between the plan, board and handoff")
+    if handoff.get("target_branch") != job.get("target_branch"):
+        raise Blocked("The handoff target branch differs from the approved plan")
     refs = git(repo, "bundle", "list-heads", str((root / "candidate.bundle").resolve()))
     if refs.decode().splitlines() != [f"{candidate} refs/heads/{board['branch']}"]:
         raise Blocked("Bundle does not contain the verified candidate branch")
@@ -186,7 +195,9 @@ def check_ready_evidence(root, board):
 def run_report(root):
     board = read_json(root / "board.json")
     try:
-        result = {key: board[key] for key in ("status", "ticket_id", "base", "candidate", "tickets")}
+        result = {key: board[key] for key in ("status", "base", "candidate", "tickets")}
+        result["ticket_id"] = board.get("ticket_id")
+        result["ticket_source"] = board.get("ticket_source")
         result["run"] = str(root)
         result["evidence_checked"] = False
         if board["status"] == "planned":

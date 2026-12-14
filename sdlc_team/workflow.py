@@ -101,10 +101,11 @@ class Workflow:
         self.role_reasoning_effort = role_reasoning_effort or {}
         self.author = ("SDLC Team", "sdlc-team@localhost")
         key = job.get("ticket_id")
-        self.branch = f"sdlc/{key + '-' if key else ''}{run_dir.name}"
+        self.branch = f"sdlc/{run_dir.name}"
         self.board = {"status": "starting", "provider": provider_name, "model": model_name,
                       "project": repo.name, "goal": job["goal"].splitlines()[0][:160],
-                      "ticket_id": key, "branch": self.branch, "base": None, "candidate": None,
+                      "ticket_id": key, "ticket_source": job.get("ticket_source"),
+                      "branch": self.branch, "base": None, "candidate": None,
                       "tickets": {}, "attempts": []}
         if sample:
             self.board["sample"] = sample
@@ -688,7 +689,10 @@ class Workflow:
         title = f"{key} {self.job['goal']}" if key else self.job["goal"]
         project = (f"Disposable practice project for {key}" if self.board.get("sample")
                    else f"Project folder `{self.repo.name}`")
-        lines = [f"# {title}", "", project, "", "## What success looks like", ""]
+        lines = [f"# {title}", "", project]
+        if self.job.get("ticket_source"):
+            lines.append(f"Ticket source `{self.job['ticket_source']}`")
+        lines.extend(["", "## What success looks like", ""])
         for number, item in enumerate(self.job["acceptance"], 1):
             owners = ", ".join(f"`{task['id']}`" for task in tasks if number in task.get("covers", []))
             lines.append(f"{number}. {item} · {owners or 'Shared context from a legacy plan'}")
@@ -801,12 +805,12 @@ class Workflow:
                     lines.append(line)
             lines.append("")
         if board["status"] == "ready_for_human_review":
-            lines.extend(["[Pull request draft](pull-request.md)", ""])
+            lines.extend(["[Review handoff](handoff.md)", ""])
         write_text(self.run_dir / "run-summary.md", "\n".join(lines))
 
     def handoff(self, record, verdict):
         base, commit = self.board["base"], record["commit"]
-        target = self.job.get("target_branch", "Select the target branch in the Git host")
+        target = self.job.get("target_branch", "Unspecified")
         title = (f"{self.job['ticket_id']} " if self.job.get("ticket_id") else "") + self.job["goal"].splitlines()[0]
         git(self.integration, "bundle", "create", str(self.run_dir / "candidate.bundle"), self.branch, f"^{base}")
         changed = git(self.integration, "diff", "--name-only", "-z", base, commit).decode("utf-8").split("\0")
@@ -831,11 +835,12 @@ class Workflow:
             failed = check.get("tests", {}).get("failed", [])
             if failed:
                 lines.append(f"- {', '.join(failed)} failed on the base and passed on the candidate.")
-        lines.extend(["", "## change request", "", f"- Source branch `{self.branch}`", f"- Target branch {target}"])
+        lines.extend(["", "## Git handoff", "", f"- Source branch `{self.branch}`", f"- Target branch {target}"])
         document = "\n".join(lines) + "\n"
-        write_text(self.run_dir / "pull-request.md", document)
+        write_text(self.run_dir / "handoff.md", document)
         write_json(self.run_dir / "handoff.json", {
             "title": title, "description": document, "ticket_id": self.job.get("ticket_id"),
+            "ticket_source": self.job.get("ticket_source"),
             "source_branch": self.branch, "target_branch": self.job.get("target_branch"),
             "base_commit": base, "verified_commit": commit, "checks": record["checks"],
             "review": record["review"],

@@ -6,6 +6,7 @@ from contextlib import AsyncExitStack
 from urllib.parse import urlsplit
 
 from .common import Blocked, read_json, string, strings, write_json
+from .job import normalize_ticket, ticket_id
 
 
 def config_values(values):
@@ -78,12 +79,15 @@ def mcp_command(args):
     tool = getattr(args, "tool", None)
     arguments = None
     if tool:
-        if not re.fullmatch(r"[A-Z][A-Z0-9_]*-[0-9]+", args.issue):
-            raise Blocked("Expected a ticket ID such as APP-123")
+        requested = ticket_id(args.ticket_id)
+        if args.id_type == "integer" and not re.fullmatch(r"0|[1-9][0-9]*", requested):
+            raise Blocked("Use a nonnegative decimal number without leading zeros for an integer ticket ID")
         arguments = read_json(args.arguments) if args.arguments else {}
         if not isinstance(arguments, dict):
             raise Blocked("MCP tool arguments file must contain a JSON object")
-        arguments[args.key_arg] = args.issue
+        if args.id_arg in arguments:
+            raise Blocked("Supply the ticket ID once, outside the extra arguments file")
+        arguments[string(args.id_arg, 200)] = int(requested) if args.id_type == "integer" else requested
     try:
         result = asyncio.run(access_mcp(config, tool, arguments))
     except TimeoutError as error:
@@ -97,15 +101,20 @@ def mcp_command(args):
         print(json.dumps(result, indent=2))
         return
     if result.isError:
-        raise Blocked(f"ticket MCP tool {tool!r} returned an error")
+        raise Blocked(f"Ticket read tool {tool!r} returned an error")
     issue = result.structuredContent
     if not issue and len(result.content) == 1 and result.content[0].type == "text":
         try:
             issue = json.loads(result.content[0].text)
         except ValueError as error:
-            raise Blocked("ticket MCP must return an issue as structured JSON or a JSON text result") from error
-    if not isinstance(issue, dict) or issue.get("key") != args.issue:
-        raise Blocked("ticket MCP output must contain the requested issue key and fields or flat summary and description")
+            raise Blocked("The read tool must return structured JSON or a JSON text result") from error
+    ticket, criteria = normalize_ticket(issue, id_field=args.id_field)
+    if ticket.get("ticket_id") != requested:
+        raise Blocked("The response ID does not match the requested ticket. Check --id-field")
+    source = args.source or args.server
+    if not args.source and all(isinstance(arguments.get(k), str) for k in ("owner", "repo")):
+        source += "/" + arguments["owner"] + "/" + arguments["repo"]
+    ticket["ticket_source"] = ticket_id(source)
     if args.output.exists():
         raise Blocked(f"Output file already exists: {args.output}")
-    write_json(args.output, issue)
+    write_json(args.output, {**ticket, "acceptance": criteria})

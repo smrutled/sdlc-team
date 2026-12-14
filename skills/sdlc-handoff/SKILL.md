@@ -1,6 +1,6 @@
 ---
 name: sdlc-handoff
-description: Prepare a verified SDLC run for human review in a Git hosting service and use an existing Git host MCP tool to open its pull request after explicit authorization.
+description: Prepare a verified SDLC run for local review or publish it through the operator's chosen Git or code review workflow after explicit authorization.
 ---
 
 # Hand off a verified change
@@ -8,5 +8,6 @@ description: Prepare a verified SDLC run for human review in a Git hosting servi
 Use `sdlc-status` first. Require a successful `report` with `evidence_checked: true` before submission. If proof is missing, inconsistent or from an older run without review evidence, explain the gap and stop before publishing.
 
 1. Read `board.json`, `handoff.json`, the final `review-N.json`, and `proof-N/results.json` from the operator-selected run. Require `ready_for_human_review`, a passing review, and every configured check at exit code zero. Confirm the board's candidate and the proof commit match `verified_commit`.
-2. Identify the Git repository, the source branch from `handoff.json`, and the operator's target branch. The operator can import `candidate.bundle` into the target checkout and push the source branch. Confirm the pushed source head matches `verified_commit` using a the Git host read tool or `git ls-remote --heads origin refs/heads/<source>`. If it differs, stop and report the mismatch.
-3. Show the intended repository, source, target, ticket ID, and pull request title. When the operator has explicitly asked to open the pull request for that verified branch, use the configured Git host MCP pull request creation tool with the title and description from the handoff. Use default reviewers unless the operator supplies names. Return the resulting pull request URL. Leave merge and any the tracker state changes for separate operator actions.
+2. For local review, present `handoff.md`, `candidate.diff`, `candidate.bundle`, the verified commit, and any verification gaps. A local handoff needs no remote, ticket ID, connector or hosting account. Stop here unless the operator requested another action.
+3. For an authorized branch push, use the operator's intended checkout and remote. Resolve ambiguous destinations first. Never assume a remote name, default branch, host or account. Verify the bundle in a checkout containing the base commit, import its exact source branch into an unused local branch and compare its commit to `verified_commit`. Push only the requested ref. Confirm the destination head with a read tool or `git ls-remote --heads <remote> refs/heads/<source>`. If it differs, report the mismatch and stop.
+4. For an explicitly requested review submission, confirm the repository, verified source commit and destination. Use the selected system's workflow, such as a pull request, merge request or review ref. Use the handoff title and description. Verify the submitted revision and return its link or identifier. If the integration is unavailable, provide the local handoff and state what remains unpublished. Do not infer authorization to merge, deploy or update a ticket.

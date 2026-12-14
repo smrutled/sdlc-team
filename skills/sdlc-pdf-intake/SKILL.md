@@ -1,6 +1,6 @@
 ---
 name: sdlc-pdf-intake
-description: Extract and normalize requirements, tickets, or supporting specifications from a PDF file into UTF-8 Markdown suitable for SDLC Team (`--ticket-md` or `--document`). Use when the operator provides a PDF spec, RFC, requirements doc, or exported ticket to feed into SDLC Team.
+description: Extract and normalize requirements, tickets, or supporting specifications from a PDF file into UTF-8 Markdown suitable for SDLC Team (`--ticket` or `--document`). Use when the operator provides a PDF spec, RFC, requirements doc, or exported ticket to feed into SDLC Team.
 ---
 
 # Intake a PDF for SDLC Team
@@ -36,9 +36,9 @@ Use this skill when the operator provides one or more `.pdf` files (specificatio
 
 4. **Produce the right SDLC Team artifact**
    - **If the PDF is a supporting specification / reference document:** review the extracted Markdown for broken tables, equations, or missing figures, clean up obvious extraction artifacts without inventing requirements, and prepare to pass it to `sdlc-run` with `--document <extracted.md>`.
-   - **If the PDF is the ticket / change request itself:** distill a clean Markdown ticket in `.sdlc-runs/intake/<KEY>.md` (or `local-tickets/<KEY>.md`):
+   - **If the PDF is the ticket / change request itself:** distill a Markdown ticket in a new file under `.sdlc-runs/intake/`. Use a local filename. Include an optional bracketed ID only when supplied.
      ```markdown
-     # APP-123 Concise title of the change
+     # Concise title of the change
 
      Short summary grounded in the PDF (cite page numbers where helpful).
 
@@ -51,4 +51,4 @@ Use this skill when the operator provides one or more `.pdf` files (specificatio
 
 5. **Confirm and hand off to `sdlc-run`**
    - Report the source PDF, pages extracted, extraction backend used, output Markdown path(s), and any warnings (truncation, unreadable pages, figures/tables requiring human verification).
-   - Once the operator confirms the extracted ticket or supporting document, hand off to `sdlc-run` to generate the `--plan-only` board (passing `--ticket-md` and/or `--document`).
+   - Once the operator confirms the extracted ticket or supporting document, hand off to `sdlc-run` to generate the `--plan-only` board (passing `--ticket` and/or `--document`).

@@ -20,9 +20,8 @@ from .repository import DEFAULT_MAX_CONTEXT, DEFAULT_MAX_FILE, DEFAULT_MAX_INVEN
 from .toolchain import VS_ARCH_ALIASES
 
 
-ISSUE_KEY = r"[A-Z][A-Z0-9_]*-[0-9]+"
 JOB_FIELDS = (
-    "goal", "ticket_id", "documents", "focus", "write_paths", "target_branch",
+    "goal", "ticket_id", "ticket_source", "documents", "focus", "write_paths", "target_branch",
     "acceptance", "checks", "vs_dev_env", "limits", "git_lfs",
 )
 PROFILE_OPTIONAL = ("documents", "focus", "write_paths", "target_branch", "vs_dev_env", "limits", "git_lfs")
@@ -84,31 +83,89 @@ def _pattern_within_approved(pattern, approved):
     return False
 
 
-def read_issue_json(path):
-    issue = read_json(path)
-    if isinstance(issue, dict) and isinstance(issue.get("structuredContent"), dict):
-        issue = issue["structuredContent"]
-    if not isinstance(issue, dict):
-        raise Blocked("ticket JSON must be a nested issue object or a normalized MCP result")
-    issue_fields = issue.get("fields", issue)
-    if not isinstance(issue_fields, dict):
-        raise Blocked("ticket JSON fields must be an object")
-    description = issue_fields.get("description") or ""
-    if not isinstance(description, str) or len(description) > 30_000:
+def ticket_id(value):
+    """External identifiers are display data, never file names or Git refs."""
+    if type(value) is int:
+        value = str(value)
+    if not isinstance(value, str) or not value.isprintable() or not 1 <= len(value.strip()) <= 200:
+        raise Blocked("Use an integer or a single line of up to 200 printable characters for the ticket ID")
+    return value.strip()
+
+
+def _document_text(node, depth=0):
+    """Convert simple rich-text ticket descriptions, retaining lists and heading boundaries."""
+    if not isinstance(node, dict) or depth > 24:
+        raise Blocked("Invalid or deeply nested ticket description. Supply plain text or Markdown")
+    kind = node.get("type")
+    if kind == "text" and isinstance(node.get("text"), str):
+        return node["text"]
+    if kind == "hardBreak":
+        return "\n"
+    if kind not in ("doc", "paragraph", "heading", "bulletList", "orderedList", "listItem", "codeBlock"):
+        raise Blocked("Unsupported rich text in ticket. Provide a reviewed Markdown export")
+    children = node.get("content", [])
+    if not isinstance(children, list):
+        raise Blocked("Expected a list of ticket document nodes")
+    text = "".join(_document_text(child, depth + 1) for child in children)
+    if kind == "heading":
+        return "## " + text.strip() + "\n"
+    if kind == "listItem":
+        return "- " + text.strip().replace("\n", "\n  ") + "\n"
+    if kind == "codeBlock":
+        fence = "~" * (1 + max([2, *(len(run) for run in re.findall(r"~+", text))]))
+        return f"{fence}\n{text}\n{fence}\n"
+    return text + "\n" if kind == "paragraph" else text
+
+
+def normalize_ticket(value, *, id_field=None):
+    """Keep only ticket content. Exports and connector results never supply execution settings."""
+    if isinstance(value, dict) and isinstance(value.get("structuredContent"), dict):
+        value = value["structuredContent"]
+    if not isinstance(value, dict) or not isinstance(value.get("fields", {}), dict):
+        raise Blocked("Expected a JSON ticket object with a title or summary")
+    data = {**value.get("fields", {}), **value}
+    keys = (id_field,) if id_field else ("ticket_id", "key", "number", "iid", "index", "id")
+    identifier = next((ticket_id(data[k]) for k in keys if data.get(k) is not None), None)
+    title = string(data.get("title") or data.get("summary"), 500)
+    if len(title.splitlines()) != 1 or "\n" in title or "\r" in title:
+        raise Blocked("Ticket title must be a single line")
+    description = data.get("description") if data.get("description") is not None else data.get("body")
+    if description is None and isinstance(data.get("content"), dict):
+        description = data["content"].get("raw")
+    if isinstance(description, dict) and description.get("type") == "doc":
+        description = _document_text(description).strip()
+    if description is None:
+        description = ""
+    if not isinstance(description, str) or len(description) > 30_000 or "\0" in description:
         raise Blocked("Expected a plain-text description of at most 30,000 characters")
-    return {"key": string(issue.get("key"), 80), "summary": string(issue_fields.get("summary"), 255),
-            "description": description}, issue.get("acceptance", [])
+    ticket = {"title": title, "description": description}
+    if identifier is not None:
+        ticket["ticket_id"] = identifier
+    if data.get("ticket_source") is not None:
+        ticket["ticket_source"] = ticket_id(data["ticket_source"])
+    criteria = data.get("acceptance", data.get("acceptance_criteria"))
+    if criteria is None:
+        criteria = markdown_criteria(description)
+    return ticket, strings(criteria, 24, 2400, label="acceptance")
 
 
-def read_issue_markdown(path):
+def read_ticket_markdown(path):
     content = path.read_text(encoding="utf-8-sig").strip()
     if len(content) > 30_000:
         raise Blocked("Markdown exceeds 30,000 characters")
     title, _, body = content.partition("\n")
-    match = re.fullmatch(rf"#\s+({ISSUE_KEY})(?::|\s+[–—-])?\s+(.+)", title)
+    match = re.fullmatch(r"#\s+(.+)", title)
     if not match:
-        raise Blocked("Start the ticket file with a heading like '# APP-123 Title of the change'")
-    issue = {"key": string(match[1], 80), "summary": string(match[2], 255), "description": body.strip()}
+        raise Blocked("Start the ticket with '# Title' or '# [ID] Title'")
+    heading = match[1].strip()
+    tagged = re.fullmatch(r"(?:\[([^\]]+)\]|(#\d+|[A-Za-z][\w.-]*-\d+))(?::|\s+[–—-])?\s+(.+)", heading)
+    ticket = {"title": heading, "description": body.strip()}
+    if tagged:
+        ticket.update(ticket_id=tagged[1] or tagged[2], title=tagged[3])
+    return normalize_ticket(ticket)
+
+
+def markdown_criteria(body):
     acceptance = []
     in_criteria = False
     fence = None
@@ -133,14 +190,14 @@ def read_issue_markdown(path):
                 acceptance[-1] = f"{acceptance[-1]} {text}"
             else:
                 acceptance.append(text)
-    return issue, acceptance
+    return acceptance
 
 
 def profile_fingerprint(profile):
     return sha256(json.dumps(profile, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def load_job(config_path, ticket_path, *, ticket_markdown=None, project_profile=None, attachments=(), profile_hash=None):
+def load_job(config_path, ticket_path=None, *, ticket_markdown=None, project_profile=None, attachments=(), profile_hash=None):
     job = read_json(config_path) if config_path else {}
     fields(job, (), JOB_FIELDS)
     profile = read_project_profile(project_profile) if project_profile else {}
@@ -173,24 +230,23 @@ def load_job(config_path, ticket_path, *, ticket_markdown=None, project_profile=
         if "limits" in profile:
             job["limits"] = validate_limits(job.get("limits"), defaults=validate_limits(profile["limits"]))
 
-    issue = None
-    if ticket_path:
-        issue, criteria = read_issue_json(ticket_path)
+    for field in ("ticket_id", "ticket_source"):
+        if field in job:
+            job[field] = ticket_id(job[field])
+    if ticket_path and ticket_markdown:
+        raise Blocked("Supply only one ticket file")
+    if ticket_path or ticket_markdown:
+        ticket, criteria = (read_ticket_markdown(ticket_markdown) if ticket_markdown
+                            else normalize_ticket(read_json(ticket_path)))
+        for field in ("ticket_id", "ticket_source"):
+            if field in ticket and job.setdefault(field, ticket[field]) != ticket[field]:
+                raise Blocked(f"Job and ticket disagree on {field}")
+        job["ticket"] = ticket
+        job.setdefault("goal", ticket["title"])
         job.setdefault("acceptance", criteria)
-    if ticket_markdown:
-        issue, criteria = read_issue_markdown(ticket_markdown)
-        job.setdefault("acceptance", criteria)
-    if issue:
-        if "ticket_id" in job and job["ticket_id"] != issue["key"]:
-            raise Blocked("Job and ticket refer to different issues")
-        job["ticket_id"] = issue["key"]
-        job["ticket"] = issue
-        job.setdefault("goal", issue["summary"])
     string(job.get("goal"), 2000)
-    if "ticket_id" in job and not re.fullmatch(ISSUE_KEY, string(job["ticket_id"], 80)):
-        raise Blocked("Expected a ticket ID such as APP-123")
     if not strings(job.get("acceptance", []), 24, 2400, label="acceptance"):
-        raise Blocked("Supply acceptance criteria in the job, the ticket JSON acceptance array, or the Markdown acceptance section")
+        raise Blocked("Supply acceptance criteria in the job or ticket, or under '## Acceptance criteria' in Markdown")
     job["focus"] = path_patterns(job.get("focus", []))
     job["write_paths"] = path_patterns(job.get("write_paths", []))
     if "target_branch" in job:

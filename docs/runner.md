@@ -1,6 +1,6 @@
 # SDLC Team maintainer guide
 
-Run a development task through planning, implementation, independent review, and executable checks. The runner works on a disposable clone of a local Git repository and prepares a change request handoff for a person. Use GitHub Copilot subscription models on the work machine and an OpenAI-compatible endpoint for local testing.
+Run a development task through planning, implementation, independent review, and executable checks. The runner works on a disposable clone of a local Git repository and prepares a local bundle and review summary. Use GitHub Copilot subscription models on the work machine and an OpenAI-compatible endpoint for local testing.
 
 For chat setup, start with [the quick start](../README.md). Run commands in this guide from the repository root.
 
@@ -60,7 +60,7 @@ The model never supplies the commands the runner executes. The runner verifies t
 
 1. `plan.md` lists each acceptance criterion with its assigned tickets. New plans use `version: 2` in `plan.json`. Each task's `covers` list references the original acceptance criteria by number, starting at 1. The runner rejects gaps and invalid numbers. A criterion may span several tickets.
 2. Workers see the exact text of their assigned criteria alongside their ticket and selected context. Older plans without mappings remain usable. Workers on those plans receive all criteria as context. A change to the worker prompt or inputs causes the runner to regenerate the draft on resume.
-3. A passing `review-N.json` must have one `coverage` entry per criterion, with its number, an explanation, a source and a verbatim quote. The runner checks the quote against that specific file, the diff or the named check's output excerpt. It retries invalid responses within a fixed budget and blocks the handoff if validation still fails. The pull request draft summarizes the explanations and sources. A person still needs to judge whether each quote supports the conclusion.
+3. A passing `review-N.json` must have one `coverage` entry per criterion, with its number, an explanation, a source and a verbatim quote. The runner checks the quote against that specific file, the diff or the named check's output excerpt. It retries invalid responses within a fixed budget and blocks the handoff if validation still fails. The review summary summarizes the explanations and sources. A person still needs to judge whether each quote supports the conclusion.
 
 The runner omits check `env` mappings from model inputs and newly saved plans. A fingerprint of the full normalized job still detects changes to the check environment when reusing a plan. Keep credentials out of command arguments, documents and check output, which may appear in prompts and artifacts.
 
@@ -71,7 +71,7 @@ Requires Python 3.12+ and Git 2.28+ on Windows, macOS, or Linux. The core runner
 ```sh
 python -m sdlc_team samples
 python -m sdlc_team run --sample DEMO-30 --plan-only
-python -m sdlc_team recent --issue DEMO-30
+python -m sdlc_team recent --ticket-id DEMO-30
 ```
 
 `samples` looks for tools named by the bundled profiles. It does not check sign-in, compiler workloads, SDK versions or whether a build will succeed. A fresh `run --sample` selects the matching ticket and profile, creates an isolated source checkout and stops at a plan. It defaults to Copilot even with saved local development settings. Omit project and ticket paths. Use DEMO-12 for a fast Python example.
@@ -87,7 +87,7 @@ For local endpoint testing, use the server's advertised model ID from `/v1/model
 Install or update the [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli). Sign in with the organization-enabled Copilot account using `copilot login`. The runner calls the installed CLI in programmatic mode and selects `auto` by default, auto-discovering `copilot.exe` on `PATH` or in `%LOCALAPPDATA%\GitHubCopilotCLI\`. To pin a model, pass a subscription model ID shown by `/model`. You can also pass `--reasoning-effort` or repeatable `--role-reasoning-effort ROLE=LEVEL` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) for complex C#/C++ planning, review, or bug-fixing tickets. The runner clears custom provider settings for child calls and supplies an empty provider registry. It uses the existing Copilot login or standard Copilot authentication environment. Use `--copilot-exe` if `copilot.exe` is installed outside standard locations.
 
 ```sh
-python -m sdlc_team run --repo ../app --job ../inputs/job.json --ticket-json ../inputs/issue.json --runs ../sdlc-runs --provider copilot
+python -m sdlc_team run --repo ../app --job ../inputs/job.json --ticket ../inputs/ticket.json --runs ../sdlc-runs --provider copilot
 ```
 
 For a service account, sign in as the identity that will actually run the job and configure approved Copilot authentication for that identity. You can set `COPILOT_HOME` during sign-in and pass the same settings directory with `--copilot-home` for the run. A dedicated Copilot home without interactive MCPs or plugins is suitable for unattended inference. Keep the interactive plugin and company connectors in the regular Copilot profile. See [Copilot CLI authentication](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli) and [programmatic use](https://docs.github.com/en/copilot/how-tos/copilot-cli/automate-copilot-cli/run-cli-programmatically).
@@ -112,7 +112,7 @@ For optional use across VS Code workspaces, choose **Chat: Install Plugin from S
 
 - Choose `sdlc-intake` or ask Copilot to use `sdlc-run`. Either path uses the runner to create a plan and can use your existing ticket connector for intake. The chat workflow pauses before implementation until the operator approves the plan.
 - Ask Copilot to use `sdlc-pdf-intake` when starting from a PDF ticket or specification; install `python -m pip install -r requirements-pdf.txt` (Microsoft MarkItDown + `pypdf`) for full PDF-to-Markdown conversion.
-- Ask Copilot to use `sdlc-handoff` to verify and present a completed candidate or, when explicitly authorized, submit it through your configured Git host MCP tool.
+- Ask Copilot to use `sdlc-handoff` to verify and present a completed candidate or, when explicitly authorized, submit it through your chosen Git or code review workflow.
 - Use `/agent` or ask the main Copilot agent to delegate a scoped task to `sdlc-chief`, `sdlc-qa`, `sdlc-feature-dev`, `sdlc-bug-hunter`, `sdlc-misc`, `sdlc-checker`, or `sdlc-repair`. These native profiles accept the inputs described in their prompts and return proposals. To deploy just the profiles in a repo, run `python -m sdlc_team export-agents ../app/.github/agents`.
 
 Direct delegation to a native profile follows Copilot's custom-agent configuration. In the CLI, an explicit per-call model takes precedence over the user's `subagents` settings and the `.agent.md` model field. A parent session using server-selected Auto can cause a subagent to inherit the session model. [Copilot CLI model precedence and custom agent fields](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference#custom-agent-frontmatter-fields)
@@ -127,13 +127,42 @@ In a new interactive CLI session, check `/mcp list`, `/computer show`, or `/brow
 
 For example, ask in chat, “Use computer use to launch the verified WPF desktop candidate, open the settings dialog, and report what happened.” The Python runner verifies the candidate with its saved MSBuild/dotnet/native test commands. Interactive smoke tests add firsthand observations for the human review.
 
-## Tickets, documents, and verification inputs
+## Tickets, documents and verification inputs
 
-An operator-owned job describes acceptance criteria and trusted checks. See [the example job](../examples/job.json) and [ticket](../examples/ticket.json). Use a clean local checkout at the intended base commit. `target_branch` is handoff metadata and the checkout's `HEAD` determines the base. A ticket JSON input supports the nested shape `{"key":"APP-123","fields":{"summary":"...","description":"..."}}` or the flat MCP shape with top-level `key`, `summary`, and plain-text `description`.
+An operator-owned job describes acceptance criteria and trusted checks. See [the example job](../examples/job.json) and [ticket](../examples/ticket.json). Use a clean local checkout at the intended base commit. `target_branch` is handoff metadata and the checkout's `HEAD` determines the base. A job can stand on its own, with no tracker or ID. If you include a `ticket_id`, use the same ID as the attached ticket.
+
+Pass a local file with `--ticket path/to/request.md` or `--ticket path/to/request.json`. Use `--ticket-md` or `--ticket-json` to specify a format explicitly. IDs are optional and can be integers or single lines of up to 200 printable characters. They never determine a Git branch or local filename.
+
+```markdown
+# [team/project#42] Keep drafts after a restart
+
+## Acceptance criteria
+- Reopen the last saved draft after restarting.
+- Leave an existing draft intact if saving fails.
+```
+
+Omit the bracketed ID for a title-only heading. Short IDs like `#42` and `APP-123` can also precede the title without brackets.
+
+```json
+{
+  "ticket_id": 42,
+  "title": "Keep drafts after a restart",
+  "description": "Preserve work across restarts.",
+  "acceptance": ["Reopen the last saved draft after restarting."]
+}
+```
+
+The reader accepts `title` or `summary`, `description` or `body`, and `acceptance` or `acceptance_criteria`. It can also extract Markdown criteria from the description. Fields can sit in a nested `fields` object or an MCP `structuredContent` result. It looks for an identifier in order of `ticket_id`, `key`, `number`, `iid`, `index`, then `id`. Add `ticket_source` to label the tracker and project when IDs overlap. Normalize ambiguous exports first. A ticket cannot supply verification commands, permissions, or a destination branch.
+
+| Input | How the runner handles it |
+| --- | --- |
+| Numbered issues such as GitHub and Gitea exports | Uses `number`, `title` and `body` even when a separate internal `id` exists. |
+| Keyed work items | Uses `key`, `fields.summary` and `fields.description`. Supports plain text and simple structured documents with headings, paragraphs, lists and code blocks. Convert unsupported rich content to reviewed Markdown. |
+| Archived issue exports | Reads `id`, `title` and `content.raw`. A saved export works independently of the original service. |
 
 Set `--project-profile` to a JSON file containing approved `checks` and optional `focus`, `write_paths`, `documents`, `target_branch`, `vs_dev_env`, `git_lfs`, and `limits`. File references in `documents` are relative to the profile. A job using a profile can narrow an approved write scope and add context. It uses the profile's checks. See [the Visual Studio 2026 C#/C++ desktop profile](../examples/desktop/project-profile.json), [the MSBuild `.sln` template](../examples/vs2026-msbuild-profile.json), and [utilities profile](../examples/utilities-project-profile.json).
 
-A local Markdown ticket starts with `# APP-123 Ticket title` and contains acceptance bullets under `## Acceptance criteria`. Give it to `--ticket-md`. A JSON issue can carry a top-level `acceptance` array. Either form can be used with a project profile and no separate job JSON. For an export without criteria, add an approved `acceptance` array using a job JSON. Attach extra Markdown or plain-text reference files using repeatable `--document` arguments.
+Either ticket format works with an approved project profile and no separate job JSON. For an export without criteria, add an approved `acceptance` array using a job JSON. Attach extra Markdown or plain-text reference files using repeatable `--document` arguments.
 
 - `documents` accepts UTF-8 Markdown and plain-text paths relative to the job file (up to 12 files, 64 KB each, 120,000 characters combined). Export PDFs, Word documents, or Confluence pages to text first. Include only the portions approved for transmission to the selected provider.
 - `focus` and `write_paths` accept exact repo-relative paths, directory prefixes (`src/SimCore/`), glob patterns (`src/**/*.cs`, `native/*.cpp`), and `!` exclusions (`!tests/Golden/**`, `!**/*.sln`). Keep golden acceptance tests and verification infrastructure outside the write scope when practical.
@@ -167,33 +196,65 @@ The interactive skill can use the MCP server already installed in your Copilot s
 
 ```sh
 python -m sdlc_team mcp-tools --config ../inputs/mcp-config.json --server ticket
-python -m sdlc_team mcp-ticket --config ../inputs/mcp-config.json --server ticket --tool get_issue --issue APP-123 --key-arg issue_key --output ../inputs/issue.json
+python -m sdlc_team mcp-ticket --config ../inputs/mcp-config.json --server ticket --tool read_ticket --ticket-id 42 --id-arg number --id-type integer --id-field number --output ../inputs/issue.json
 ```
 
-`mcp-tools` prints the server's argument schemas. `mcp-ticket` can take `--arguments` for additional fields required by your tool. It accepts a structured issue object or a single JSON text result containing the requested issue. The adapter supports stdio, Streamable HTTP, and SSE with Copilot-style `mcpServers` or VS Code-style `servers` configuration. It supports literal `env` and `headers` values and whole-value `${ENV_VAR}` substitutions. Keep credentials out of version control. Connector-specific SSO and unusual response wrappers can be handled through your existing interactive MCP session by saving a normalized issue JSON. See [Copilot MCP configuration](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers).
+`mcp-tools` prints the server's argument schemas. `mcp-ticket` takes `--arguments` for extra fields such as the project or repository. Choose a read tool and match its schema. The ID argument defaults to `id` with string type. The runner compares the returned ID with the request before writing normalized ticket JSON. Use `--id-field` to choose a specific response field. It accepts a structured issue object or a single JSON text result containing the requested issue. The adapter supports stdio, Streamable HTTP, and SSE with Copilot-style `mcpServers` or VS Code-style `servers` configuration. It supports literal `env` and `headers` values and whole-value `${ENV_VAR}` substitutions. Keep credentials out of version control. Connector-specific SSO and unusual response wrappers can be handled through your existing interactive MCP session by saving a normalized issue JSON. See [Copilot MCP configuration](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers).
+
+#### Gitea example
+
+In chat, prefer an existing connected read tool. For the optional CLI adapter, save the following as a private `.sdlc-connectors.local.json` and replace the example host with your trusted server. Use an existing `GITEA_ACCESS_TOKEN` environment variable. Never put its value in the file or command. Only use connector configurations you trust, since they can launch a program.
+
+```json
+{
+  "mcpServers": {
+    "gitea": {
+      "type": "stdio",
+      "command": "gitea-mcp",
+      "args": ["--read-only", "--host", "https://git.example.org/", "--tools", "issue_read"],
+      "env": {"GITEA_ACCESS_TOKEN": "${GITEA_ACCESS_TOKEN}"},
+      "tools": ["issue_read"]
+    }
+  }
+}
+```
+
+Save `{"owner":"team","repo":"app","method":"get"}` as `request.local.json` with the correct project. Use a new output path for each read.
+
+```sh
+python -m sdlc_team mcp-tools --config .sdlc-connectors.local.json --server gitea
+python -m sdlc_team mcp-ticket --config .sdlc-connectors.local.json --server gitea --tool issue_read --arguments request.local.json --ticket-id 42 --id-arg issue_number --id-type integer --output ticket.local.json
+```
+
+Pass the result to `run --ticket ticket.local.json --plan-only` with your project and checks. The adapter labels this ticket `gitea/team/app` using the server name and requested owner and repository. For other tracker layouts supply a nonsecret label with `--source`. Use `recent --ticket-id 42 --source gitea/team/app` to find matching runs. This label helps locate the run. Verify the selected repository separately before publication.
 
 ## Create and run automated tasks
 
-For chat status requests, the plugin uses `python -m sdlc_team recent --issue DEMO-41` to find runs and `python -m sdlc_team report <run-directory>` to check the selected result. Discovery reads up to 15 matching entries from a run root and its immediate groups. Set `--runs` on `recent` for a custom root. The report checks a completed candidate against its saved diff, check records, CTest reports where configured, handoff and review citations. It does not repeat tests or authenticate the author of the artifacts. Retain the candidate clone and logs. Missing or conflicting evidence prevents a positive report.
+For chat status requests, the plugin uses `python -m sdlc_team recent --ticket-id DEMO-41` to find runs and `python -m sdlc_team report <run-directory>` to check the selected result. Discovery reads up to 15 matching entries from a run root and its immediate groups. Set `--runs` on `recent` for a custom root. The report checks a completed candidate against its saved diff, check records, CTest reports where configured, handoff and review citations. It does not repeat tests or authenticate the author of the artifacts. Retain the candidate clone and logs. Missing or conflicting evidence prevents a positive report.
 
 Add `--plan-only` to the normal run command to write `plan.md`, `plan.json`, and a board without coding. To execute after inspecting the plan, launch the same command with `--use-plan /path/to/plan.json`. A saved plan is pinned to the normalized job and the Git base commit. The same issue, profile, and document inputs must be available. `python -m sdlc_team status <run-directory>` prints its machine-readable board. `run` exits `0` for `planned` or `ready_for_human_review` and `2` for a blocked run.
 
 When a worker fails, independent work can still finish and dependents of the failed ticket are marked as waiting. Read `run-summary.md` for individual outcomes and links to verification logs. To retry the same approved plan, use the same job inputs, replacing any mode flag with `--resume <prior-run-directory>`. The runner starts in a new clone, validates the saved plan against the same base and normalized job, and replays drafts whose recorded inputs and response match. Keep the generated plan with its board so the runner can check the recorded plan fingerprint before execution. It reruns tickets without matching drafts and performs fresh checks and review. Earlier runs with a saved plan can also be retried. Drafts without a validation receipt are regenerated.
 
-Use the normal `run` invocation as a Windows Task Scheduler action, cron command, or a stage in your existing CI pipeline. Set its working directory to this toolkit and use absolute paths and a clean checkout for the job. If a pipeline fetches a ticket through MCP, put `mcp-ticket` before `run` with a fresh issue output path. Collect the per-run artifacts and treat `board.json` as the status authority. The scheduler should register the frequency and the list of approved jobs. Each invocation creates a separate run. Repeated invocations of the same job produce independent candidates, so deduplicate by issue key and base in the calling system if necessary.
+Use the normal `run` invocation as a Windows Task Scheduler action, cron command, or a stage in your existing CI pipeline. Set its working directory to this toolkit and use absolute paths and a clean checkout for the job. If a pipeline fetches a ticket through MCP, put `mcp-ticket` before `run` with a fresh issue output path. Collect the per-run artifacts and treat `board.json` as the status authority. The scheduler should register the frequency and the list of approved jobs. Each invocation creates a separate run. Repeated invocations of the same job produce independent candidates, so deduplicate by ticket ID, project and base in the calling system if necessary.
 
-## Hand off to a Git hosting service
+## Review locally or publish to a Git remote
 
-Successful runs contain `run-summary.md`, `board.json`, `plan.json`, `proof-N/results.json`, command logs, `review-N.json`, `candidate.diff`, `candidate.bundle`, `handoff.json`, and `pull-request.md`. The run prints the directory and progress for each ticket and check. The verification clone and initial candidate clone also remain available there to inspect. A check launch error or timeout blocks the run and links its log directly from the summary. Use `--repairs 0` to inspect the first verification failure before asking for a repair. Check the final board status before using any candidate.
+Successful runs contain `run-summary.md`, `board.json`, `plan.json`, `proof-N/results.json`, command logs, `review-N.json`, `candidate.diff`, `candidate.bundle`, `handoff.json`, and `handoff.md`. The run prints the directory and progress for each ticket and check. The verification clone and initial candidate clone also remain available there to inspect. A check launch error or timeout blocks the run and links its log directly from the summary. Use `--repairs 0` to inspect the first verification failure before asking for a repair. Check the final board status before using any candidate.
 
-From a clone of the target Git repo with the recorded base commit, import the verified branch locally. Substitute the full source branch from `handoff.json` for both occurrences of `SOURCE-BRANCH`.
+From any Git checkout containing the recorded base commit, verify the bundle and import its branch under an unused name. Substitute the full source branch from `handoff.json` for each occurrence of `SOURCE-BRANCH`.
 
 ```sh
+git bundle verify /absolute/path/to/candidate.bundle
 git fetch /absolute/path/to/candidate.bundle refs/heads/SOURCE-BRANCH:refs/heads/SOURCE-BRANCH
 git show SOURCE-BRANCH
 ```
 
-Review the diff and push that branch through your normal Git process when ready. Open the pull request in the Git host using `pull-request.md` or ask the interactive `sdlc-handoff` skill to use your Git host MCP. The skill checks that the pushed source head matches the verified commit before filing the PR. The scheduled runner stops with local artifacts.
+Compare the imported commit with `verified_commit` in `handoff.json`. The runner stops with local artifacts. For publication, name the destination remote or review service and the requested action. The `sdlc-handoff` skill supports host-specific submission through your chosen integration, subject to explicit authorization. A local review requires neither a tracker nor a remote.
+
+### Moving an existing setup to 0.10
+
+Use `--ticket` for file intake, `ticket_id` for optional IDs, `mcp-ticket` for connector reads and `handoff.md` for new review summaries. Use a fresh clone after the history rewrite. Keep any private settings and previous runs separate. Older boards may require lookup by run directory. Regenerate and approve plans created under an earlier ticket schema before implementation.
 
 ## Limits and checks
 

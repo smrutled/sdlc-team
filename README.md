@@ -43,7 +43,13 @@ For a shared file, try asking about its impact before requesting edits.
 
 When the team recognizes a build system, it uses the project's own build declarations as clues. Other projects still get the file inventory, instructions and normal planning workflow. Only recorded checks can tell you what ran.
 
-Describe a change in your own words, attach an approved ticket, or give a ticket ID if your team has connected the tracker.
+Describe a change in your own words, attach a Markdown or JSON ticket, or give a ticket ID if your team has connected a tracker. A title and acceptance criteria are enough for a local ticket. The team will also need approved project checks before it runs.
+
+> Read issue 42 in team/app using the Gitea connector. Plan the change in my saved project. Wait for my approval.
+
+You can name a different tracker and a different Git destination. The team keeps the ticket source with the ID so projects can reuse the same number. [Ticket formats and connector setup](docs/runner.md#tickets-documents-and-verification-inputs)
+
+SDLC Team works with a local Git checkout. You can review the diff, Git bundle and `handoff.md` without a remote. To publish, name the destination and the action you want, such as pushing a branch or opening a review.
 
 > In `C:\Projects\my-app`, add a way to reopen a saved message. If the file is invalid, keep the current message open and explain the error. Show me the plan first.
 
@@ -83,7 +89,7 @@ Local checks only verify prerequisites. Sign-in, company permissions and a worki
 
 ## Practice tickets
 
-Each sample uses its own disposable project, even if you have a saved work project. No ticket tracker or Git host connection is needed. You can return to the same plan in a new chat on this machine. If several plans match, choose the one you reviewed. Ask for a revised plan in chat instead of editing the saved files.
+Each sample uses its own disposable project, even if you have a saved work project. Samples require no ticket tracker or Git host. You can return to the same plan in a new chat on this machine. If several plans match, choose the one you reviewed. Ask for a revised plan in chat instead of editing the saved files.
 
 | Ticket | Demo |
 | --- | --- |

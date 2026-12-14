@@ -13,7 +13,7 @@ from .repository import clone, git, head
 from .toolchain import expand_check_argv, vs_dev_environment
 
 
-SECRET_ENV_KEYS = {"GH_TOKEN", "GITHUB_TOKEN", "TRACKER_TOKEN", "REPOSITORY_TOKEN", "SDLC_LOCAL_API_KEY"}
+SECRET_ENV_KEY = re.compile(r"(?:^|_)(?:TOKEN|PASSWORD|SECRET|API_KEY|PRIVATE_KEY)$", re.IGNORECASE)
 DIAGNOSTIC_LINE = re.compile(
     r"(?:\berror\s+(?:CS|C|LNK|MSB|NETSDK|NU|RC|MIDL)\d+\b"
     r"|\bfatal error\b"
@@ -30,7 +30,7 @@ DIAGNOSTIC_LINE = re.compile(
 
 def _scrub_env(base_env):
     env = {key: value for key, value in base_env.items()
-           if not key.startswith(("GIT_", "COPILOT_")) and key not in SECRET_ENV_KEYS}
+           if not key.upper().startswith(("GIT_", "COPILOT_")) and not SECRET_ENV_KEY.search(key)}
     env.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     return env
 
