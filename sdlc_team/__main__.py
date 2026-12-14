@@ -56,6 +56,10 @@ def parse_args():
     doctor.add_argument("--settings", type=Path)
     doctor.add_argument("--repo", type=Path, help="Check a specific local project instead of the saved project")
     commands.add_parser("samples", help="List practice projects and check for their build tools locally")
+    dashboard = commands.add_parser("dashboard", help="Watch local assignments and verification in your browser")
+    dashboard.add_argument("--runs", type=Path, help="Directory containing SDLC runs")
+    dashboard.add_argument("--port", type=int, default=0, help="Loopback port (default: choose a free port)")
+    dashboard.add_argument("--no-open", action="store_true", help="Print the private URL without opening a browser")
     inspect = commands.add_parser("inspect", help="Map committed project files and guidance locally without starting work")
     inspect.add_argument("--repo", type=Path, help="Git checkout (defaults to the saved project)")
     inspect.add_argument("--settings", type=Path)
@@ -93,6 +97,11 @@ def main():
     args = parse_args()
     workflow = None
     try:
+        if args.command == "dashboard":
+            from .dashboard import serve
+
+            serve(args.runs or default_runs(), args.port, not args.no_open)
+            return 0
         if args.command == "inspect":
             from .common import path_patterns
             from .orientation import Orientation

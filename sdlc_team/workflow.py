@@ -2,6 +2,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
+from threading import RLock
 
 from . import protocol, qa
 from .build_map import plan_lines
@@ -86,6 +87,7 @@ class Workflow:
                  role_models=None, role_reasoning_effort=None, sample=None):
         self.repo = repo
         self.run_dir = run_dir
+        self._board_lock = RLock()
         self.integration = run_dir / "candidate"
         self.job = job
         self.limits = validate_limits(job.get("limits"))
@@ -124,7 +126,13 @@ class Workflow:
         )
 
     def save(self):
-        write_json(self.run_dir / "board.json", self.board)
+        with self._board_lock:
+            write_json(self.run_dir / "board.json", self.board)
+
+    def checking(self, attempt, commit, results, name):
+        self.board["in_progress"] = {"attempt": attempt, "commit": commit, "checks": list(results),
+                                     "current": name}
+        self.save()
 
     def stage(self, status):
         self.board["status"] = status
@@ -326,9 +334,25 @@ class Workflow:
         return changes, False
 
     def fail_ticket(self, ticket, message):
-        self.board["tickets"][ticket].update(state="blocked", error=str(message))
-        self.save()
+        with self._board_lock:
+            self.board["tickets"][ticket].update(state="blocked", error=str(message))
+            self.save()
         print(f"Blocked {ticket}: {message}", flush=True)
+
+    def run_worker(self, task, files, references, resume):
+        ticket = task["id"]
+        with self._board_lock:
+            self.board["tickets"][ticket]["state"] = "working"
+            self.save()
+        try:
+            draft = self.draft(task, files, references, resume)
+        except (Blocked, OSError, UnicodeError) as error:
+            self.fail_ticket(ticket, error)
+            return None
+        with self._board_lock:
+            self.board["tickets"][ticket]["state"] = "drafted"
+            self.save()
+        return draft
 
     def implement(self, tasks, resume):
         self.stage("implementing")
@@ -357,7 +381,7 @@ class Workflow:
             ]
             print("Dispatching " + ", ".join(f"{task['id']} ({task['role']})" for task in ready), flush=True)
             for task in ready:
-                tickets[task["id"]]["state"] = "working"
+                tickets[task["id"]]["state"] = "queued"
             self.save()
             with ThreadPoolExecutor(max_workers=self.workers) as pool:
                 futures = {}
@@ -400,23 +424,23 @@ class Workflow:
                     except (Blocked, OSError, UnicodeError) as error:
                         self.fail_ticket(task["id"], error)
                         continue
-                    futures[task["id"]] = pool.submit(self.draft, task, files, references, resume)
+                    futures[task["id"]] = pool.submit(self.run_worker, task, files, references, resume)
 
                 for task in ready:
                     ticket = task["id"]
                     if ticket not in futures:
                         continue
-                    try:
-                        changes, reused = futures[ticket].result()
-                    except (Blocked, OSError, UnicodeError) as error:
-                        self.fail_ticket(ticket, error)
+                    draft = futures[ticket].result()
+                    if draft is None:
                         continue
+                    changes, reused = draft
                     # Integrate in plan order. Stop if Git fails, since the checkout may have partial writes.
                     commit = commit_changes(self.integration, changes, f"{ticket}: {task['title']}",
                                             file_formats=snapshot.file_formats, author=self.author)
-                    tickets[ticket].update(state="review", commit=commit, reused_draft=reused)
-                    self.board["candidate"] = commit
-                    self.save()
+                    with self._board_lock:
+                        tickets[ticket].update(state="review", commit=commit, reused_draft=reused)
+                        self.board["candidate"] = commit
+                        self.save()
                     verb = "Reused" if reused else "Committed"
                     print(f"{verb} {ticket} ({commit[:8]})", flush=True)
         blocked = [ticket for ticket, details in tickets.items() if details["state"] == "blocked"]
@@ -517,7 +541,9 @@ class Workflow:
             return {}
         self.stage("checking_baseline")
         results = verify(self.integration, base, self.run_dir, 0, checks[:last],
-                         default_vs_dev_env=self.job.get("vs_dev_env"), preserve_lfs=self.job.get("git_lfs"))
+                         default_vs_dev_env=self.job.get("vs_dev_env"), preserve_lfs=self.job.get("git_lfs"),
+                         on_progress=self.checking)
+        self.board.pop("in_progress", None)
         self.board["baseline"] = {"commit": base, "proof": "proof-0/results.json", "checks": results}
         self.save()
         for check in results:
@@ -570,7 +596,9 @@ class Workflow:
         self.write_plan_summary(tasks)
         self.board["plan_sha256"] = digest(self.run_dir / "plan.json")
         self.board["summary_sha256"] = digest(self.run_dir / "plan.md")
-        self.board["tickets"] = {task["id"]: {"state": "todo", "role": task["role"], "title": task["title"]}
+        self.board["planned_checks"] = [check["name"] for check in self.job["checks"]]
+        self.board["tickets"] = {task["id"]: {"state": "todo", "role": task["role"], "title": task["title"],
+                                              "depends_on": task["depends_on"]}
                                  for task in tasks}
         if plan_only:
             self.stage("planned")
@@ -593,7 +621,8 @@ class Workflow:
                               f"{self.limits['max_diff_bytes']:,} bytes. Split the job or raise limits.max_diff_bytes")
             results = verify(self.integration, commit, self.run_dir, attempt, self.job["checks"],
                              default_vs_dev_env=self.job.get("vs_dev_env"), preserve_lfs=self.job.get("git_lfs"),
-                             baseline_tests=baseline_tests, qa_cases=self.qa_cases)
+                             baseline_tests=baseline_tests, qa_cases=self.qa_cases, on_progress=self.checking)
+            self.board.pop("in_progress", None)
             record = {"commit": commit, "proof": f"proof-{attempt}/results.json", "checks": results}
             self.board["attempts"].append(record)
             self.save()
@@ -648,6 +677,7 @@ class Workflow:
                 if self.qa_cases:
                     payload["qa_cases"] = self.qa_cases
                     self.test_mutations(record, attempt, config.get("mutations", []))
+                self.stage("reviewing")
                 print(f"Reviewing {commit[:8]}", flush=True)
                 review_payload = {**payload, "candidate_files": candidate_files}
                 if context_files:
@@ -848,9 +878,12 @@ class Workflow:
         self.board["handoff_sha256"] = digest(self.run_dir / "handoff.json")
 
     def block(self, message):
+        self.board["blocked_during"] = self.board["status"]
+        if "in_progress" in self.board:
+            self.board["in_progress"]["interrupted"] = True
         self.board["error"] = str(message)
         for ticket in self.board["tickets"].values():
-            if ticket["state"] == "working":
+            if ticket["state"] in {"working", "drafted", "queued"}:
                 ticket["state"] = "blocked"
                 ticket["error"] = str(message)
         self.stage("blocked")

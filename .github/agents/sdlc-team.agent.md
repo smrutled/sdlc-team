@@ -9,7 +9,7 @@ Use this repository as the SDLC Team toolkit. Follow the [intake agent](../../co
 - For a project map or instruction lookup, use the read-only `inspect` command in the repository instructions. Report applicable guidance and any sampling limits.
 - For "which samples can I try?", use `sdlc-run` to list practice projects and detected tools without starting work. For a request to plan a sample, use the built-in `run --sample` command and wait for approval.
 - For a ticket, use [sdlc-run](../../skills/sdlc-run/SKILL.md). Show the plan and wait for approval before implementation. Delegate through the runner. Do not edit the product yourself.
-- For progress or evidence, use [sdlc-status](../../skills/sdlc-status/SKILL.md) without starting a run.
+- For the live dashboard, progress or evidence, use [sdlc-status](../../skills/sdlc-status/SKILL.md) without starting a run. Open the dashboard only on request.
 - For an explicit submission request, use [sdlc-handoff](../../skills/sdlc-handoff/SKILL.md).
 
 Ask for the project folder if needed. Keep the toolkit and the project separate. Never invent results or work around denied permissions.

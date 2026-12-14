@@ -75,7 +75,8 @@ class OnboardingTests(unittest.TestCase):
         shutil.copytree(source / "sdlc_team", repo / "sdlc_team", ignore=shutil.ignore_patterns("__pycache__"))
         (repo / "tools").mkdir()
         shutil.copy2(source / "tools/run-python.cmd", repo / "tools")
-        for script, command in (("Start SDLC Team.cmd", "chat"), ("Setup SDLC Team.cmd", "setup")):
+        for script, command in (("Start SDLC Team.cmd", "chat"), ("Setup SDLC Team.cmd", "setup"),
+                                ("SDLC Dashboard.cmd", "dashboard")):
             shutil.copy2(source / script, repo)
             result = subprocess.run(["cmd.exe", "/d", "/c", "call", str(repo / script), "--help"], cwd=self.root,
                                     input="\n", text=True, capture_output=True, timeout=30)

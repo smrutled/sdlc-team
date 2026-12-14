@@ -6,6 +6,16 @@ For chat setup, start with [the quick start](../README.md). Run commands in this
 
 `python -m sdlc_team doctor` checks local prerequisites. Add `--repo <folder>` to inspect a specific project's tracked filenames and test profile. `python -m sdlc_team setup` offers a no-change exit, a saved project or advanced options. `python -m sdlc_team setup --advanced` opens model and integration settings directly. See [project setup](rollout.md) for optional per-user storage. Pass `--settings <saved-file>` to a `run` invocation to use saved options. A changed or substituted pinned test profile requires a fresh review in setup. A saved test profile applies only to its saved project checkout. Output, review, and approval rules are the same with or without a settings file.
 
+## Local dashboard
+
+Run `python -m sdlc_team dashboard` in a second terminal. It watches `.sdlc-runs` under the working directory or under `SDLC_TEAM_DATA` when set. For a custom run location, pass the same `--runs <folder>` as the runner. Use the parent folder containing runs or groups of runs. Older runs may lack assignment details or live check updates.
+
+The standard library server binds to `127.0.0.1` on an available port. Use `--port 8765` to choose one or `--no-open` to print the address without launching a browser. Keep the random session URL private. The dashboard can show project names, ticket text, local paths and errors. It serves bundled assets and selected run fields only. Use a trusted local runs folder. Close the terminal or press Ctrl+C to shut down the server.
+
+While visible, the page reads board updates every three seconds and lists up to 30 recently updated runs plus any pinned run. A plan, its implementation and a resumed run each have a separate entry. Follow the latest update to switch between them. A five-minute gap triggers a warning on unfinished runs. A long model call or build can cause this too. The dashboard has no process heartbeat or live log stream.
+
+The check counts come from the selected verification attempt. Only parsed test reports supply test counts. **Recheck evidence** calls the same local checks as `report` for a completed handoff, including Git and the saved proof files. The result is valid at the displayed time. Repeat it after any changes. Ask Copilot for the status report to investigate failures. The dashboard cannot approve, run or publish changes.
+
 ## Repository scan
 
 Planning scans the base commit automatically. For a local preview from the toolkit folder, run

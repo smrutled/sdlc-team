@@ -95,7 +95,7 @@ def log_excerpt(log: Path, *, include_start=False, limit=3000):
 
 
 def verify(integration, commit, run_dir, attempt, checks, *, default_vs_dev_env=None, preserve_lfs=None,
-           baseline_tests=None, qa_cases=None):
+           baseline_tests=None, qa_cases=None, on_progress=None):
     proof_dir = run_dir / f"proof-{attempt}"
     proof_dir.mkdir()
     checkout = proof_dir / "checkout"
@@ -107,6 +107,8 @@ def verify(integration, commit, run_dir, attempt, checks, *, default_vs_dev_env=
     base_env = _scrub_env(os.environ)
     results = []
     for number, check in enumerate(checks, 1):
+        if on_progress:
+            on_progress(attempt, commit, results, check["name"])
         log = proof_dir / f"check-{number}.log"
         result = {"name": check["name"], "argv": check["argv"], "log": log.relative_to(run_dir).as_posix(),
                   "exit_code": None, "status": "error"}

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Run monitor · SDLC Team</title>
+  <link rel="stylesheet" href="dashboard.css">
+  <script src="dashboard.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true">
+        <rect width="36" height="36" rx="10" fill="#22325c"/>
+        <path d="M6 13 18 6l12 7-12 7z" fill="#9bb9ff"/>
+        <path d="m7 18 11 6 11-6m-22 5 11 6 11-6" stroke="#fff" stroke-width="2.2" fill="none" stroke-linejoin="round"/>
+      </svg>
+      SDLC Team <span>Run monitor</span>
+    </div>
+    <div class="controls">
+      <span id="sync" role="status">Connecting</span>
+      <button id="pause" title="Pause automatic updates">Pause</button>
+      <button id="refresh" aria-label="Refresh now" title="Refresh now">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M21 3v6h-6M3 21v-6h6M20.7 9a9 9 0 0 0-17.2 0M3.3 15a9 9 0 0 0 17.2 0"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+  <div id="connection" role="alert" hidden></div>
+  <div class="layout">
+    <aside>
+      <div class="sidebar-head">
+        <div class="line"><h2>Recent runs</h2><button id="follow" aria-pressed="true">Follow latest</button></div>
+        <input type="search" id="search" aria-label="Filter recent runs" placeholder="Search project, ticket or status">
+      </div>
+      <nav id="runs" aria-label="Recent runs"></nav>
+      <p class="hint" id="listInfo"></p>
+    </aside>
+    <main id="detail"><div class="empty">Reading local runs…</div></main>
+  </div>
+  <footer>Local only · Read-only dashboard · Close the dashboard terminal to stop the server.</footer>
+</body>
+</html>

@@ -27,6 +27,16 @@ This sample uses a disposable project. Building it needs Visual Studio C++ tools
 
 Check the proposed files and tests. Say **Run this plan** to proceed, or describe what you want changed. When it finishes, ask **What passed, what failed, and what still needs a person to check?**
 
+## Watch progress live
+
+Double-click **[SDLC Dashboard.cmd](SDLC%20Dashboard.cmd)** on Windows, or run `python3 -m sdlc_team dashboard` from the clone on macOS or Linux. You can also ask Copilot **“Open the SDLC dashboard.”** Leave the dashboard terminal open while you work.
+
+The page opens in your browser and refreshes every three seconds while visible. You can open it before starting a run. **Follow latest** shows the most recently updated run. Click a run to stay with it. **Pause** freezes the display while the team keeps working.
+
+Check **Assignments** to see who's working or blocked. In **Verification**, compare the baseline with each attempt and copy the path to a failing log. **Handoff recorded** means the runner saved a result. Click **Recheck evidence** to validate the saved files before human review. This does not rerun tests.
+
+Close the dashboard terminal to stop it. [Local access and custom run folders](docs/runner.md#local-dashboard)
+
 ## Use your own project
 
 You can keep your product open in a separate window. Paste its folder path in chat, or double-click **[Setup SDLC Team.cmd](Setup%20SDLC%20Team.cmd)** and choose **2** to remember one project. Select **Yes** for a test profile only if your project owner approved this version. It contains commands that can run on your computer. If unsure, press Enter to save just the folder for a new project. If a previously saved profile changes, have the owner check it before saving again.

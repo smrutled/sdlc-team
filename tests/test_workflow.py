@@ -7,6 +7,7 @@ from pathlib import Path
 from examples.create_demo import create_demo
 from sdlc_team.checks import log_excerpt
 from sdlc_team.common import Blocked, read_json, repo_path, write_json
+from sdlc_team.dashboard import snapshot
 from sdlc_team.job import load_job
 from sdlc_team.protocol import edits, plan_tasks
 from sdlc_team.providers import Completion, TruncatedReply
@@ -94,7 +95,26 @@ class WorkflowTests(unittest.TestCase):
 
     def test_failed_check_then_repair_uses_new_checkout_and_commit(self):
         workflow = self.workflow("repaired", repairs=1)
+        workflow.workers = 1
+        updates = []
+        save = workflow.save
+
+        def capture():
+            with workflow._board_lock:
+                save()
+                updates.append(snapshot(self.root)["selected"])
+
+        workflow.save = capture
         workflow.execute()
+        states = [[t["state"] for t in u["tickets"]] for u in updates]
+        self.assertIn(["working", "queued"], states)
+        self.assertIn(["drafted", "queued"], states)
+        self.assertEqual(states[-1], ["done", "done"])
+        self.assertIn("reviewing", [u["status"] for u in updates])
+        self.assertEqual([u["rounds"][-1]["number"] for u in updates
+                          if u["rounds"] and u["rounds"][-1]["current"] == "Unittest"], [1, 2])
+        self.assertEqual([r["checks"][0]["status"] for r in updates[-1]["rounds"]], ["fail", "pass"])
+        self.assertEqual(updates[-1]["rounds"][-1]["review"], "pass")
         run = workflow.run_dir
         before = read_json(run / "proof-1" / "results.json")
         after = read_json(run / "proof-2" / "results.json")
@@ -253,6 +273,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(recent_runs(self.root, "DEMO-7"), [])
         report = run_report(root)
         self.assertTrue(report["evidence_checked"])
+        key = snapshot(self.root)["selected"]["id"]
+        self.assertTrue(snapshot(self.root, key, recheck=True)["verified"])
         self.assertEqual(report["changed_files"], ["numbers_tool.py", "text_tool.py"])
         self.assertEqual((root / "board.json").read_bytes(), board)
         for path, replacement in [
@@ -268,6 +290,8 @@ class WorkflowTests(unittest.TestCase):
             file.write_bytes(replacement)
             with self.subTest(path=path), self.assertRaises(Blocked):
                 run_report(root)
+            if path == "proof-1/check-1.log":
+                self.assertFalse(snapshot(self.root, key, recheck=True)["verified"])
             file.write_bytes(original)
 
     def test_chat_plugin_exposes_status_skill_and_matching_marketplace_version(self):
