@@ -10,11 +10,12 @@ from .job import load_job
 from .providers import CopilotModel, LocalModel
 from .repository import project_root
 from .samples import SAMPLES, list_samples, prepare_sample
+from .saved_plans import capture, check_single, remember, restore
 from .settings import apply_settings, default_runs, default_settings
 from .workflow import Workflow, export_agents
 
 
-def parse_args():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Plan, implement, review, and verify a local Git change")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="Start a new isolated run")
@@ -54,6 +55,18 @@ def parse_args():
     mode.add_argument("--plan-only", action="store_true", help="Write a task board without applying edits")
     mode.add_argument("--use-plan", type=Path, help="Execute a previously generated plan pinned to this job and HEAD")
     mode.add_argument("--resume", type=Path, help="Retry a run in a new directory, reusing matching validated worker drafts")
+    plans = commands.add_parser("plans", help="List saved plans and the latest execution for each item")
+    plans.add_argument("--runs", type=Path)
+    plans.add_argument("--ticket-id", "--issue", dest="issue")
+    plans.add_argument("--source")
+    plans.add_argument("--id", help="Show one specific plan, including older entries")
+    execute = commands.add_parser("execute", help="Start a reviewed Copilot plan by its local ID after approval")
+    execute.add_argument("plan_id")
+    execute.add_argument("--runs", type=Path, help="Original private runs folder")
+    execute.add_argument("--check", action="store_true", help="Check inputs only, without models, edits or builds")
+    execute.add_argument("--only", type=int, nargs="+", help="Approved batch item numbers")
+    execute.add_argument("--teams", type=int, help="Override the saved concurrent team limit")
+    execute.add_argument("--builds", type=int, help="Override the saved concurrent build limit")
     setup = commands.add_parser("setup", help="Check this computer or remember a work project")
     setup.add_argument("--settings", type=Path, help="File for local defaults")
     setup.add_argument("--advanced", action="store_true", help="Configure models and optional integrations")
@@ -97,7 +110,7 @@ def parse_args():
     ticket.add_argument("--source", help="Local tracker/project label for run history")
     ticket.add_argument("--arguments", type=Path, help="Optional JSON file with additional tool arguments")
     ticket.add_argument("--output", type=Path, required=True, help="Output JSON for run --ticket-json")
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def main():
@@ -151,11 +164,15 @@ def main():
         if args.command == "status":
             print(json.dumps(read_json(args.run_dir / "board.json"), indent=2, ensure_ascii=True))
             return 0
-        if args.command in ("recent", "report"):
-            from .report import recent_runs, run_report
+        if args.command in ("recent", "plans", "report"):
+            from .report import recent_runs, run_report, saved_plans
 
-            result = (recent_runs((args.runs or default_runs()).resolve(), args.issue, args.source)
-                      if args.command == "recent" else run_report(args.run_dir.resolve()))
+            if args.command == "report":
+                result = run_report(args.run_dir.resolve())
+            else:
+                root = (args.runs or default_runs()).resolve()
+                result = (saved_plans(root, args.issue, args.source, args.id) if args.command == "plans"
+                          else recent_runs(root, args.issue, args.source))
             print(json.dumps(result, indent=2, ensure_ascii=True))
             return 0
         if args.command == "export-agents":
@@ -166,12 +183,17 @@ def main():
 
             mcp_command(args)
             return 0
+        saved = args.command == "execute"
+        check_only = saved and args.check
+        if saved:
+            args = restore(args, parse_args(["run"]))
+        tickets = args.ticket or args.ticket_json or args.ticket_md or []
+        batch = bool(args.batch or len(tickets) > 1)
+        inputs = capture(args) if args.plan_only or batch else None
         if args.batch:
             if len(args.batch) != 1:
                 raise Blocked("Supply one --batch file containing all issues")
             args.batch = args.batch[0]
-        tickets = args.ticket or args.ticket_json or args.ticket_md or []
-        batch = bool(args.batch or len(tickets) > 1)
         if not batch and any(value is not None for value in (args.teams, args.builds, args.only)):
             raise Blocked("Use batch options with --batch or repeated --ticket inputs")
         if batch and args.resume:
@@ -194,6 +216,8 @@ def main():
         if explicit_repo:
             args.repo = project_root(args.repo.resolve())
         apply_settings(args)
+        if args.provider != "copilot":
+            inputs = None
         if not 1 <= args.workers <= 8 or not 0 <= args.repairs <= 6 or not 1 <= args.model_timeout <= 3600:
             raise Blocked("Use 1–8 workers, 0–6 repairs, and a model timeout of 1–3600 seconds")
         if args.provider == "copilot" and (args.endpoints or args.max_output_tokens is not None):
@@ -203,6 +227,10 @@ def main():
         if not batch and not args.job and not args.ticket_md and not args.ticket_json:
             raise Blocked("Provide a job JSON file or a ticket")
         repo = args.repo if explicit_repo else project_root(args.repo)
+        if saved and repo != args.saved_root:
+            raise Blocked("The saved checkout now resolves to a different project. Review a fresh plan")
+        if inputs is not None:
+            inputs["root"] = str(repo)
         root = (args.runs or default_runs()).resolve()
         if root.is_relative_to(repo):
             raise Blocked("Place --runs outside the target repository")
@@ -211,16 +239,26 @@ def main():
         if batch:
             from .batch import run_batch
 
-            return run_batch(args, repo, run_dir, tickets, CopilotModel, LocalModel)
+            result = run_batch(args, repo, run_dir, tickets, CopilotModel, LocalModel, check_only=check_only)
+            if not args.use_plan:
+                remember(run_dir, inputs, batch=True)
+            return result
         job = load_job(args.job, args.ticket_json, ticket_markdown=args.ticket_md, project_profile=args.project_profile,
                        attachments=args.document, profile_hash=args.profile_hash)
+        if saved:
+            check_single(repo, job, args.use_plan)
+        if check_only:
+            print(f"Inputs match plan {args.use_plan.parent.name}. No work started or tests run.")
+            return 0
         run_dir.mkdir(parents=True)
         print(f"Run directory: {run_dir}", flush=True)
         workflow = Workflow(repo, run_dir, job, args.workers, args.repairs, args.provider, args.model or "auto",
                             role_models=args.role_models, role_reasoning_effort=args.role_reasoning_efforts,
-                            sample=args.sample)
+                            sample=args.sample, plan_id=args.use_plan.resolve().parent.name if args.use_plan else None)
         workflow.provider = LocalModel(args) if args.provider == "local" else CopilotModel(args, run_dir)
         workflow.execute(args.plan_only, args.use_plan, resume=args.resume)
+        if args.plan_only:
+            remember(run_dir, inputs, batch=False)
         return 0
     except (Blocked, OSError, UnicodeError, EOFError, KeyboardInterrupt) as error:
         message = str(error) or "Run interrupted"

@@ -109,20 +109,32 @@ def _approved(path, jobs, base, only):
     chosen = set(only or jobs)
     if not chosen <= jobs.keys() or (only and len(chosen) != len(only)):
         raise Blocked("Choose distinct item numbers listed in batch.md")
-    plans = {}
+    plans, shared = {}, {}
     for number in sorted(chosen):
         child = _child(path.parent, number)
         board = read_json(child / "board.json")
         if not isinstance(board, dict) or board.get("status") != "planned":
             raise Blocked(f"Item {number} has no successful plan. Use --only with the approved item numbers")
         check_plan_files(child, board)
+        if "summaries" in saved and (not isinstance(saved["summaries"], dict)
+                                     or saved["summaries"].get(str(number)) != digest(child / "plan.md")):
+            raise Blocked(f"Item {number} summary changed since batch planning")
         plan = read_json(child / "plan.json")
         if (not isinstance(saved.get("plans"), dict) or not isinstance(plan, dict)
                 or saved["plans"].get(str(number)) != digest(child / "plan.json")
                 or plan.get("job_hash") != fingerprint(jobs[number]) or plan.get("base") != base):
             raise Blocked(f"Item {number} no longer matches the approved plan")
         plans[number] = child / "plan.json"
-    return plans
+        # Retain warnings about other branches even when only one item is approved.
+        overlaps = saved.get("overlaps")
+        item = board.get("batch")
+        if not isinstance(item, dict) or item.get("number") != number or item.get("phase") != "plan":
+            raise Blocked(f"Invalid planning board for item {number}")
+        paths = overlaps.get(str(number)) if isinstance(overlaps, dict) else item.get("overlaps")
+        if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+            raise Blocked(f"Invalid shared files for item {number}")
+        shared[number] = paths
+    return plans, shared
 
 
 def _shared_files(plans):
@@ -151,21 +163,25 @@ def batch_status(directory):
         if not isinstance(board, dict) or not isinstance(board.get("batch"), dict):
             raise Blocked(f"Invalid team board in {child.parent}")
         rows.append({"run": str(child.parent), **{k: board.get(k) for k in
-                     ("batch", "issues", "status", "base", "candidate", "branch", "error")}})
+                     ("batch", "plan_id", "issues", "status", "base", "candidate", "branch", "error")}})
     if not rows:
         raise Blocked("No team boards found. Choose the directory containing the batch")
     return rows
 
 
-def _summary(directory, phase, base, jobs, workflows):
+def _summary(directory, phase, base, jobs, workflows, plan_id):
     lines = ["# Batch " + phase, "", f"Base commit {base}", "",
              "Each item has a separate review. Shared files are advisory. No combined result has been tested.", ""]
-    approved = {}
+    approved, summaries, overlaps = {}, {}, {}
+    if plan_id:
+        lines.extend(["Original plan · " + plan_id, ""])
     for number, workflow in workflows.items():
         board = workflow.board
         child = workflow.run_dir
         if board["status"] == "planned":
             approved[str(number)] = board["plan_sha256"]
+            summaries[str(number)] = board["summary_sha256"]
+            overlaps[str(number)] = board["batch"]["overlaps"]
         filename = "plan.md" if board["status"] == "planned" else "run-summary.md"
         lines.extend([f"## Item {number} · {board['status']}", ""])
         for issue in board["issues"]:
@@ -177,10 +193,11 @@ def _summary(directory, phase, base, jobs, workflows):
     write_json(directory / "batch.json", {
         "phase": phase, "base": base, "jobs": [fingerprint(job) for job in jobs.values()],
         "plans": approved, "summary_sha256": digest(directory / "batch.md"),
+        **({"plan_id": plan_id} if plan_id else {"summaries": summaries, "overlaps": overlaps}),
     })
 
 
-def run_batch(args, repo, directory, paths, copilot, local):
+def run_batch(args, repo, directory, paths, copilot, local, *, check_only=False):
     teams = 2 if args.teams is None else args.teams
     builds = 1 if args.builds is None else args.builds
     if not 1 <= teams <= 16 or not 1 <= builds <= 16:
@@ -190,8 +207,16 @@ def run_batch(args, repo, directory, paths, copilot, local):
     jobs = batch_jobs(args, paths)
     workspace = BatchWorkspace(repo, directory, builds)
     phase = "execute" if args.use_plan else "plan"
-    plans = _approved(args.use_plan, jobs, workspace.base, args.only) if args.use_plan else {}
-    shared = _shared_files(plans)
+    plan_id = args.use_plan.resolve().parent.name if args.use_plan else None
+    plans, shared = _approved(args.use_plan, jobs, workspace.base, args.only) if args.use_plan else ({}, {})
+    if check_only:
+        print(f"Inputs match batch {args.use_plan.parent.name} at {workspace.base}. "
+              f"Up to {min(teams, len(plans))} concurrent teams and {builds} concurrent builds.")
+        for number in plans:
+            names = [issue.get("ticket_id", issue["title"]) for issue in jobs[number]["issues"]]
+            print(f"Item {number} · {', '.join(names)} · shared files: {', '.join(shared[number]) or 'none'}")
+        print("No work started or tests run.")
+        return 0
     directory.mkdir(parents=True)
     print(f"Batch directory: {directory}", flush=True)
     workflows = {}
@@ -202,7 +227,8 @@ def run_batch(args, repo, directory, paths, copilot, local):
                 "overlaps": shared.get(number, [])}
         workflows[number] = Workflow(repo, child, jobs[number], args.workers, args.repairs, args.provider,
                                      args.model or "auto", role_models=args.role_models,
-                                     role_reasoning_effort=args.role_reasoning_efforts, batch=workspace, item=item)
+                                     role_reasoning_effort=args.role_reasoning_efforts, batch=workspace, item=item,
+                                     plan_id=plan_id)
     slots = SimpleQueue()
     for index in range(1, teams + 1):
         slots.put(index)
@@ -244,7 +270,7 @@ def run_batch(args, repo, directory, paths, copilot, local):
             if shared.get(number) and not plans:
                 workflow.board["batch"]["overlaps"] = shared[number]
                 workflow.save()
-        _summary(directory, phase, workspace.base, jobs, workflows)
+        _summary(directory, phase, workspace.base, jobs, workflows, plan_id)
     blocked = [n for n, w in workflows.items() if w.board["status"] == "blocked"]
     print(f"Batch {phase} · {len(workflows)} items · {len(blocked)} blocked · {directory / 'batch.md'}")
     return 2 if blocked else 0

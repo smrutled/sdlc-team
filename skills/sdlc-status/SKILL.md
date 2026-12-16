@@ -13,7 +13,19 @@ Use local tools in the current Copilot client. Prefer the operator's known toolk
 
 Only when asked to open the dashboard or watch live, launch `python -m sdlc_team dashboard` from the toolkit root in a separate user-controlled terminal. Apply the platform substitutions above and include `--runs <root>` for a custom runs folder. On Windows you can launch `SDLC Dashboard.cmd` in its own window. Keep chat available. If the client cannot open a local terminal, point the user to the Windows launcher or the command. Keep the private URL out of chat. Explain that closing the terminal stops the dashboard. Do not start a ticket.
 
+## Optional second opinion before approval
+
+When the operator asks for a second opinion, a parallel plan review or a critique by subagents, use the host's native delegation feature if available. Review proposals only. Keep input recovery, approval and every runner invocation in this chat.
+
+1. Find the requested plans as described below. Use `report` to check each planned item first. Exclude blocked or inconsistent items and explain why. For an implemented change, use the candidate evidence workflow instead.
+2. Delegate one planned item per `sdlc-plan-review` subagent (plugin name `sdlc-team:sdlc-plan-review` when namespaced). Use parallel calls for independent items within the selected team limit, default two. Supply only the plan ID, item number, criteria, tasks, write paths, check names, proposed test cases and relevant shared-file or coverage notes from the reports. Omit raw tickets, credentials, command arguments, private settings, code and logs. Never give a subagent permission to implement, run the CLI, edit plans or approve work.
+3. Confirm each requested item returned a response through the host's delegation tool. Check concerns against the plan. Cite the criterion or check, explain the concrete gap and separate recommendations from measured results. Identify missing responses, unavailable subagents and any review done in the main chat. Never claim independent review based on a prompt or profile alone. Wait for the operator's decision. Changed requirements or checks need a fresh plan.
+
 ## Answer in chat
+
+For “what plans can I review?” use `python -m sdlc_team plans`. It lists up to 15 recent plan groups. Filter by `--issue` and `--source` when helpful. A ticket filter returns only matching items. Use `plans --id <plan-id>` for a complete batch or older plan. Show item numbers, ticket IDs, any grouping and the plan ID. Read the corresponding reports and link to the plan summaries. A review request never authorizes execution.
+
+Check each item's `latest_execution` before calling it outstanding. Older batches may have a `matching_execution` with an identical plan but no explicit link. Treat that as a lead and check its report. Missing links cannot establish that work never started. Use `recent` if necessary. Distinguish planning failures from execution failures and check candidate evidence separately. For explicit approval switch to “Saved plans” in `sdlc-run`.
 
 For a batch, use `python -m sdlc_team batch-status <directory>` on the exact batch directory to see every item, including queued teams. A group can contain several `issues` with individual sources and IDs. Match both on the same issue. Check each relevant child run using `report` below. Keep plan and execution batches distinct. A shared path is a review hint. Report scan results only when recorded and never imply that a set of independent branches was tested together.
 

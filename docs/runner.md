@@ -29,11 +29,31 @@ For a longer list, replace the ticket options with `--batch .sdlc-runs\issues.js
 Add `ticket_source` to distinguish repeated IDs across trackers or projects. Ticket fields cannot set commands or write paths. A shared `--job` may supply approved checks, focus and scope. Keep identity, goals and criteria in the tickets. Each item can have up to 24 acceptance criteria across all its members. Intake rejects invalid inputs and duplicate identities before dispatch.
 
 1. Open the printed batch directory. Review `batch.md` and the linked child plans, including planned checks and any shared files. Planning reads the same committed revision for every item without creating working copies.
-2. After approval, repeat the command with the same files and order, replacing `--plan-only` with `--use-plan <plan-directory>/batch.json`. Use `--only 1 3` for a subset of approved item numbers. If any planner blocked, explicitly select the successful items. Changed inputs or a new base require fresh plans.
+2. After approval use `python -m sdlc_team execute <plan-id>` with the ID from planning. Use `--only 1 3` for a subset of approved item numbers. If any planner blocked, explicitly select the successful items. Changed inputs or a new base require fresh plans. [See saved plans](#saved-plans) for validation and older runs.
 3. Each execution creates a new batch folder. A private clone there holds Git objects and registrations for the candidate worktrees. Keep the folder intact for evidence checks. The original project has no new branches or worktree registrations. Verification uses fresh checkouts and separate build directories. Allow disk space for each candidate and verification attempt.
 4. Use `python -m sdlc_team batch-status <execution-directory>` for all teams. Inspect each child with `report <run-directory>`. A blocked team leaves its peers running. Exit code 2 flags a blocked batch or item. To retry selected items against the same base, use the original batch plan and `--only` for a fresh execution.
 
 `--teams` limits concurrent items (default 2). `--workers` limits parallel developers within each item (default 2). `--builds` limits concurrent verification jobs across this batch (default 1). Both team and build limits accept 1–16. A team slot takes the next queued item when free. Keep builds serial for profiles that use shared external output paths. Independent branches may change the same file. The shared-file notice compares planned read and write paths and does not predict merge conflicts. No automatic PR, merge or combined test occurs.
+
+### Saved plans
+
+`python -m sdlc_team plans` lists up to 15 recent plan groups. Use `--issue 42` and optionally `--source team/app` to filter items or `--id <plan-id>` for one whole plan. Each item's `latest_execution` links to the newest execution explicitly associated with it. For older batches, `matching_execution` means an execution contains the same plan data. Confirm status and evidence with `report` on the execution directory. Missing links are inconclusive.
+
+For a new Copilot plan with `saved_inputs` set, check the intended scope first. Replace the ID with the one printed by the runner. This command reads the original inputs and checks plan fingerprints and the clean checkout. It makes no model calls, edits or builds.
+
+```powershell
+.\tools\run-python.cmd -m sdlc_team execute 20260101-120000-1234abcd --only 1 3 --check
+```
+
+After human approval, remove `--check` to start. For a single ticket or a fully approved batch omit `--only`. One invocation schedules all selected items at the original concurrency limits. Override `--teams` or `--builds` for the machine when needed. Running the command again creates a new execution. Check for earlier work before retrying. Selecting one item retains warnings about files shared with the rest of the plan.
+
+Keep the original inputs in place. The private `.inputs` folder under the runs root stores absolute paths, model selections, scheduling options and fingerprints. It omits check environment values, ticket text, executable overrides and endpoint arguments. Keep the entire runs root private to the operator. Fingerprints detect accidental changes and cannot authenticate files supplied by others. Only use your own trusted runs root with `--runs`. A modified setup file requires a new plan.
+
+For older runs, local models and explicit `--copilot-exe` or `--copilot-home` overrides, repeat the original command with the same files and order, replacing `--plan-only` with `--use-plan <plan-directory>/batch.json` or `--use-plan <plan-directory>/plan.json`. Samples use their own `--sample` flow.
+
+### Native plan reviewers
+
+On request the intake agent can delegate one proposed item per [Copilot CLI subagent](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/speed-up-task-completion) or [VS Code subagent](https://code.visualstudio.com/docs/agents/run/subagents). The bundled `sdlc-plan-review` profile receives a bounded plan summary and has [all tools disabled](https://docs.github.com/en/copilot/reference/custom-agents-configuration). Look for actual delegation responses in the chat client. Availability depends on the host and organization settings. These suggestions are separate from the required candidate review. Use the Python runner for implementation so each item still gets its own worktree, checks and evidence.
 
 ### Using a personal report reader
 

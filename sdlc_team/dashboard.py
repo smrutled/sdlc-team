@@ -9,7 +9,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .common import Blocked, read_json
-from .report import run_report
+from .report import check_plan_files, run_report
+from .saved_plans import PLAN_ID
 
 
 ASSETS = Path(__file__).with_name("dashboard_assets")
@@ -98,6 +99,25 @@ def _overview(folder, board, stamp, run_id):
                ("project", "ticket_id", "ticket_source", "goal", "status", "sample")}}
 
 
+def _plan_preview(root, folder, board):
+    if board["status"] != "planned":
+        return None
+    batch = board.get("batch")
+    directory = folder.parent if batch else folder
+    try:
+        plan = _read(folder / "plan.json")
+        check_plan_files(folder, board)
+        paths = list(dict.fromkeys(path for task in plan["tasks"] for path in task["write"]))
+    except BAD_DATA:
+        return None
+    can_copy = (directory.parent == root and PLAN_ID.fullmatch(directory.name)
+                and (root / ".inputs" / (directory.name + ".local.json")).is_file()
+                and board.get("plan_sha256") and board.get("summary_sha256")
+                and (not batch or (batch["phase"] == "plan" and batch["number"] > 0
+                                   and folder.name == f"{directory.name}-{batch['number']:04d}")))
+    return {"id": directory.name if can_copy else "", "files": _strings(paths, 10), "count": len(paths)}
+
+
 def _details(folder, board):
     rounds = [_round(board["baseline"], 0)] if board.get("baseline") else []
     rounds.extend(_round(item, i) for i, item in enumerate(board.get("attempts", []), 1))
@@ -170,6 +190,7 @@ def snapshot(root, selected="", *, recheck=False):
                     return {"verified": report["evidence_checked"] is True, "candidate": report["candidate"][:12],
                             "unreported": _strings(report.get("declared_test_names", {}).get("absent_from_ctest_reports"))}
                 detail = {**row, **_details(folder, board)}
+                detail["plan"] = _plan_preview(root, folder, board)
                 if row["batch"]:
                     batch_dir = folder.parent
             if row["batch"]:

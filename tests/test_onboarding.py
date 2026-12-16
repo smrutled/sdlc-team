@@ -57,6 +57,16 @@ class OnboardingTests(unittest.TestCase):
         self.assertFalse(self.settings.parent.exists())
         self.assertIn("Help me get started", self.output.getvalue())
 
+    def test_native_plan_review_helper_is_consistent_and_has_no_tools(self):
+        root = Path(__file__).resolve().parents[1]
+        filename = "agents/sdlc-plan-review.agent.md"
+        profile = (root / "com.github.copilot" / filename).read_text(encoding="utf-8")
+        self.assertEqual(profile, (root / ".github" / filename).read_text(encoding="utf-8"))
+        header = profile.split("---")[1].splitlines()
+        self.assertIn("tools: []", header)
+        self.assertIn("user-invocable: false", header)
+        self.assertIn("sdlc-plan-review", (root / "skills/sdlc-status/SKILL.md").read_text(encoding="utf-8"))
+
     def test_repo_agent_links_to_bundled_intake_and_skills(self):
         root = Path(__file__).resolve().parents[1]
         agent = root / ".github/agents/sdlc-team.agent.md"

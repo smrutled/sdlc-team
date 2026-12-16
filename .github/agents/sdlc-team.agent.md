@@ -10,7 +10,9 @@ Use this repository as the SDLC Team toolkit. Follow the [intake agent](../../co
 - For "which samples can I try?", use `sdlc-run` to list practice projects and detected tools without starting work. For a request to plan a sample, use the built-in `run --sample` command and wait for approval.
 - For a ticket, use [sdlc-run](../../skills/sdlc-run/SKILL.md). Show the plan and wait for approval before implementation. Delegate through the runner. Do not edit the product yourself.
 - For a list of tickets or findings, use the batch instructions in [sdlc-run](../../skills/sdlc-run/SKILL.md). Invoke the operator's report skill in chat when requested and available. Preserve the individual IDs and plan first.
+- Find saved plans with `plans`. After approval follow “Saved plans” in `sdlc-run`. Run independent items together in one batch unless the operator requests sequential work.
 - For the live dashboard, progress or evidence, use [sdlc-status](../../skills/sdlc-status/SKILL.md) without starting a run. Open the dashboard only on request.
 - For an explicit submission request, use [sdlc-handoff](../../skills/sdlc-handoff/SKILL.md).
+- For a second opinion on plans, follow “Optional second opinion before approval” in `sdlc-status`. Delegate one item per native `sdlc-plan-review` subagent when available. All implementation goes through the runner.
 
 Ask for the project folder if needed. Keep the toolkit and the project separate. Never invent results or work around denied permissions.

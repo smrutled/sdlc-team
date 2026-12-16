@@ -1,5 +1,7 @@
 """Read-only run discovery and evidence checks for Copilot chat."""
 
+from pathlib import Path
+
 from . import qa
 from .build_map import related_test_names
 from .checks import log_excerpt
@@ -35,10 +37,9 @@ def plan_overview(plan):
                       for task in plan["tasks"]]}
 
 
-def recent_runs(root, issue=None, source=None):
+def _matching_runs(root, issue, source):
     # Only inspect run directories and one level of named run groups.
     files = [*root.glob("*/board.json"), *root.glob("*/*/board.json")]
-    rows = []
     # A plan and its execution may start in the same second with unrelated random IDs.
     dated = []
     for path in files:
@@ -61,14 +62,78 @@ def recent_runs(root, issue=None, source=None):
                                and ref["ticket_id"].casefold() == issue.casefold())) for ref in identities
         ):
             continue
-        rows.append({"run": str(path.parent), "ticket_id": identifier, "ticket_source": board.get("ticket_source"),
-                     **{k: board[k] for k in ("batch", "issues") if k in board},
-                     "sample": board.get("sample"),
-                     "project": board.get("project"), "goal": board.get("goal"),
+        yield path.parent, board
+
+
+def recent_runs(root, issue=None, source=None):
+    rows = []
+    for folder, board in _matching_runs(root, issue, source):
+        rows.append({"run": str(folder), "ticket_id": board.get("ticket_id"), "ticket_source": board.get("ticket_source"),
+                     **{k: board[k] for k in ("batch", "issues", "plan_id") if k in board},
+                     "sample": board.get("sample"), "project": board.get("project"), "goal": board.get("goal"),
                      "status": board["status"], "base": board.get("base"), "candidate": board.get("candidate")})
         if len(rows) == 15:
             break
     return rows
+
+
+def _same_plan(folder, other):
+    # Older batches have no parent ID. Object key order can differ after reloading the job.
+    try:
+        for path in (folder, other):
+            board = read_json(path / "board.json")
+            if not isinstance(board, dict) or not board.get("plan_sha256"):
+                return False
+            check_plan_files(path, board)
+        return read_json(folder / "plan.json") == read_json(other / "plan.json")
+    except (Blocked, OSError):
+        return False
+
+
+def saved_plans(root, issue=None, source=None, plan_id=None):
+    """Group planning boards by run. Only explicit links count as execution history."""
+    groups, latest, unlinked = {}, {}, {}
+    for folder, board in _matching_runs(root, issue, source):
+        batch = board.get("batch", {})
+        if not isinstance(batch, dict):
+            continue
+        number = batch.get("number")
+        if batch and type(number) is not int:
+            continue
+        if isinstance(board.get("plan_id"), str):
+            latest.setdefault((board["plan_id"], number), {"run": str(folder), "status": board["status"]})
+        elif batch.get("phase") == "execute" and isinstance(board.get("base"), str):
+            unlinked.setdefault((board["base"], number), []).append((folder, board["status"]))
+        if batch.get("phase") != "plan" and (batch or board["status"] != "planned"):
+            continue
+        directory = folder.parent if batch else folder
+        if plan_id and directory.name != plan_id:
+            continue
+        if directory not in groups and len(groups) >= 15:
+            continue
+        if directory not in groups:
+            inputs = root / ".inputs" / (directory.name + ".local.json")
+            groups[directory] = {
+                "plan_id": directory.name, "directory": str(directory), "project": board.get("project"),
+                "base": board.get("base"), "sample": board.get("sample"),
+                "saved_inputs": directory.parent == root and inputs.is_file(), "items": [],
+            }
+        group = groups[directory]
+        group["items"].append({"number": number, "run": str(folder), "status": board["status"],
+                               "issues": board.get("issues", [{"ticket_id": board.get("ticket_id"),
+                                          "ticket_source": board.get("ticket_source"), "title": board.get("goal")}]),
+                               "overlaps": batch.get("overlaps", [])})
+    for group in groups.values():
+        group["items"].sort(key=lambda item: item["number"] or 0)
+        for item in group["items"]:
+            item["latest_execution"] = latest.get((group["plan_id"], item["number"]))
+            if item["latest_execution"] or group["saved_inputs"] or not isinstance(group["base"], str):
+                continue
+            for other, status in unlinked.get((group["base"], item["number"]), []):
+                if _same_plan(Path(item["run"]), other):
+                    item["matching_execution"] = {"run": str(other), "status": status}
+                    break
+    return list(groups.values())
 
 
 def _proof(root, number, record, commit, checks, previous, *, cases=None, mutant=False):
@@ -217,7 +282,7 @@ def run_report(root):
                 raise Blocked("Plan-only status conflicts with recorded work or checks")
             result["outcome"] = ("Plan only. No implementation, baseline, build or tests ran in this run. "
                                  "Every listed test or fault is a requirement. No bug has been reproduced here.")
-        for key in ("error", "questions", "baseline", "project", "goal", "sample", "batch", "issues",
+        for key in ("error", "questions", "baseline", "project", "goal", "sample", "batch", "issues", "plan_id",
                     "provider", "model", "role_models", "role_reasoning_effort"):
             if key in board:
                 result[key] = board[key]

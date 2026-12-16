@@ -84,7 +84,7 @@ def export_agents(destination):
 
 class Workflow:
     def __init__(self, repo, run_dir, job, workers, repairs, provider_name, model_name, *,
-                 role_models=None, role_reasoning_effort=None, sample=None, batch=None, item=None):
+                 role_models=None, role_reasoning_effort=None, sample=None, batch=None, item=None, plan_id=None):
         self.repo = repo
         self.run_dir = run_dir
         self._board_lock = RLock()
@@ -112,6 +112,8 @@ class Workflow:
                       "tickets": {}, "attempts": []}
         if sample:
             self.board["sample"] = sample
+        if plan_id:
+            self.board["plan_id"] = plan_id
         if batch:
             self.board.update(status="queued", base=batch.base, batch=item, issues=job["issues"])
         if self.role_models:
@@ -571,6 +573,9 @@ class Workflow:
             resume = Path(resume).resolve()
             previous = resume / "plan.json"
             self.board["resumed_from"] = str(resume)
+            original = read_json(resume / "board.json")
+            if isinstance(original, dict) and "plan_id" in original:
+                self.board["plan_id"] = original["plan_id"]
         base = self.batch.base if self.batch else git(
             self.repo, "rev-parse", "--verify", "HEAD", checkout_settings=True).decode().strip()
         self.board["base"] = base

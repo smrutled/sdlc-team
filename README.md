@@ -39,6 +39,24 @@ You can use an existing personal skill in the same chat.
 
 Each item gets its own team, Git worktree, branch, checks and review. A group shares one branch and retains each member's ID. Once you've reviewed the plans, say **Run all these plans** or **Run only items 1 and 3**. By default two teams can work concurrently and one build runs at a time. Ask for more teams or builds when your machine has capacity.
 
+## Pick up a plan in a new chat
+
+Open SDLC Team from the same clone and ask
+
+> What plans can I review? Show the ticket IDs, proposed files, checks and any work that already ran.
+
+For a second opinion before you approve, try
+
+> Use Copilot subagents to review plans 1 and 3 in parallel. What could still go wrong if the checks passed? Don't start implementation.
+
+Where the chat client supports custom subagents, SDLC Team can send each proposed item to a separate reviewer with tools disabled. These reviews are advice. They do not run tests or approve changes.
+
+Once you've reviewed the batch, you can say
+
+> I approve items 1 and 3 only. Implement both separately in parallel. Leave the rest for later.
+
+Keep the original ticket files, attachments, project and settings available. The runner remembers where to find them for new Copilot plans. If the plan predates this feature, Copilot needs the original inputs or a new plan.
+
 The dashboard flags shared files. Teams can keep working on separate branches. Ask Copilot to open a PR for each verified item when you're ready. Leave merge conflicts for human review in your Git host. Each result covers its own commit. Check the combined code after other PRs land.
 
 [Batch commands and report-reader input](docs/runner.md#parallel-teams)
@@ -48,6 +66,8 @@ The dashboard flags shared files. Teams can keep working on separate branches. A
 Double-click **[SDLC Dashboard.cmd](SDLC%20Dashboard.cmd)** on Windows, or run `python3 -m sdlc_team dashboard` from the clone on macOS or Linux. You can also ask Copilot **“Open the SDLC dashboard.”** Leave the dashboard terminal open while you work.
 
 The page opens in your browser and refreshes every three seconds while visible. You can open it before starting a run. **Follow latest** shows the most recently updated run. Click a run to stay with it. **Pause** freezes the display while the team keeps working.
+
+Select a saved plan and click **Copy review request**. Paste the message into Copilot Chat to see the details. When you're ready, use **Copy approval for item 2** for that item, or name several items together in chat. Copying a message starts no work. All tickets in a grouped item share the same approval.
 
 Check **Assignments** to see who's working or blocked. In **Verification**, compare the baseline with each attempt and copy the path to a failing log. **Handoff recorded** means the runner saved a result. Click **Recheck evidence** to validate the saved files before human review. This does not rerun tests.
 

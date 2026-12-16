@@ -17,7 +17,7 @@ from sdlc_team.checks import verify
 from sdlc_team.common import Blocked, read_json, write_json
 from sdlc_team.dashboard import snapshot
 from sdlc_team.providers import CopilotModel
-from sdlc_team.report import recent_runs, run_report
+from sdlc_team.report import recent_runs, run_report, saved_plans
 from sdlc_team.repository import git, head
 from sdlc_team.toolchain import find_vs_installation, vs_dev_environment
 
@@ -78,10 +78,12 @@ class BatchTests(unittest.TestCase):
         write_json(self.input, [issue(1), issue(2)])
         self.flags = ["--batch", self.input]
         self.calls = []
+        self.options = []
         self.barrier = self.fail = None
 
         def provider(args, directory):
             self.calls.append(directory)
+            self.options.append(args)
             return Team(directory, self.barrier, self.fail)
         self.enterContext(patch("sdlc_team.__main__.CopilotModel", side_effect=provider))
 
@@ -99,13 +101,15 @@ class BatchTests(unittest.TestCase):
             self.assertIn(f"--deny-tool={tool}", provider.command)
 
     def invoke(self, *flags, code=0):
-        before = set(self.runs.glob("*"))
-        argv = ["sdlc_team", "run", "--runs", self.runs, "--repo", self.repo, "--project-profile", self.profile,
-                *self.flags, *flags]
+        return self.command("run", "--repo", self.repo, "--project-profile", self.profile, *self.flags, *flags, code=code)
+
+    def command(self, command, *flags, code=0):
+        before = set(self.runs.glob("20*"))
+        argv = ["sdlc_team", command, "--runs", self.runs, *flags]
         with patch("sys.argv", list(map(str, argv))), redirect_stdout(io.StringIO()) as out, redirect_stderr(out):
             self.assertEqual(main(), code, out.getvalue())
         self.output = out.getvalue()
-        return next(iter(set(self.runs.glob("*")) - before), None)
+        return next(iter(set(self.runs.glob("20*")) - before), None)
 
     def test_repeated_tickets_plan_separately_and_do_not_silently_replace_each_other(self):
         path = self.root / "one.md"
@@ -119,6 +123,95 @@ class BatchTests(unittest.TestCase):
         self.assertTrue(all(r["batch"]["overlaps"] == ["common.cpp"] for r in rows))
         self.assertFalse((directory / "workspace").exists())
         self.assertTrue(all(not (Path(r["run"]) / "candidate").exists() for r in rows))
+        self.assertIsNone(self.command("execute", directory.name, "--check", "--only", 2))
+        self.assertIn("Item 2 · 2", self.output)
+        self.assertIn("common.cpp", self.output)
+        self.assertNotIn("Item 1", self.output)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_fresh_chat_restores_inputs_and_links_selected_results_to_original_plan(self):
+        settings = self.root / "settings.json"
+        write_json(settings, {"provider": "copilot", "repo": str(self.repo), "project_profile": str(self.profile),
+                              "role_models": {"checker": "gpt-5"}})
+        document = self.root / "design notes.md"
+        document.write_text("Private design")
+        job = self.root / "scope.json"
+        write_json(job, {"focus": ["common.cpp"]})
+        plan = self.command("run", "--settings", settings, "--batch", self.input, "--job", job, "--document", document,
+                            "--teams", 3, "--builds", 2, "--role-model", "chief=gpt-5", "--repairs", 0)
+        self.command("plans", "--issue", "1")
+        group, = json.loads(self.output)
+        self.assertTrue(group["saved_inputs"])
+        self.assertEqual(group["plan_id"], plan.name)
+        preview = snapshot(self.runs)["selected"]["plan"]
+        self.assertEqual(preview, {"id": plan.name, "files": ["common.cpp"], "count": 1})
+        self.assertNotIn("Private design", json.dumps(snapshot(self.runs)))
+        self.assertIsNone(group["items"][0]["latest_execution"])
+        self.assertIsNone(self.command("execute", plan.name, "--check"))
+        self.assertIn("2 concurrent builds", self.output)
+        self.assertEqual(len(self.calls), 2)
+        result = self.command("execute", plan.name, "--only", 1)
+        row, = batch_status(result)
+        self.assertEqual(row["batch"]["overlaps"], ["common.cpp"])
+        self.assertIn("common.cpp", (result / "batch.md").read_text(encoding="utf-8"))
+        self.assertEqual(row["plan_id"], plan.name)
+        self.assertEqual(self.options[-1].role_models, {"chief": "gpt-5", "checker": "gpt-5"})
+        self.assertEqual((self.options[-1].teams, self.options[-1].repairs), (3, 0))
+        first, second = saved_plans(self.runs)[0]["items"]
+        self.assertEqual(first["latest_execution"], {"run": row["run"], "status": "ready_for_human_review"})
+        self.assertIsNone(second["latest_execution"])
+        self.assertTrue(run_report(Path(row["run"]))["evidence_checked"])
+        document.write_text("Updated design")
+        self.assertIsNone(self.command("execute", plan.name, code=2))
+        self.assertIn("inputs", self.output)
+        document.write_text("Private design")
+        write_json(settings, {"provider": "copilot"})
+        self.assertIsNone(self.command("execute", plan.name, code=2))
+        self.assertIn("settings changed", self.output)
+        self.assertEqual(len(self.calls), 3)
+
+    def test_saved_input_record_is_private_and_changed_plans_stop_before_work(self):
+        profile = read_json(self.profile)
+        profile["checks"][0]["env"] = {"DEMO_VALUE": "private-check-value"}
+        write_json(self.profile, profile)
+        plan = self.invoke()
+        record = self.runs / ".inputs" / (plan.name + ".local.json")
+        original = record.read_text()
+        for value in ("private-check-value", "Read candidate", "Select value", "copilot_exe"):
+            self.assertNotIn(value, original)
+        for flags in (["../" + plan.name], [plan.name, "--only", 1, 1], [plan.name, "--only", 3]):
+            self.assertIsNone(self.command("execute", *flags, code=2))
+        record.write_text(original.replace("issues.json", "other.json"))
+        self.assertIsNone(self.command("execute", plan.name, code=2))
+        self.assertIn("record changed", self.output)
+        record.write_text(original)
+        (plan / "batch.md").write_text("Changed")
+        self.assertIsNone(self.command("execute", plan.name, code=2))
+        self.assertIn("summary changed", self.output)
+        record.unlink()
+        self.assertIsNone(self.command("execute", plan.name, code=2))
+        self.assertIn("original inputs", self.output)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_single_ticket_can_be_reviewed_and_executed_from_a_new_chat(self):
+        write_json(self.input, issue(1))
+        with patch("sdlc_team.__main__.CopilotModel", side_effect=lambda *_: Team(Path("item-1"))) as provider:
+            plan = self.command("run", "--repo", self.repo, "--project-profile", self.profile, "--ticket", self.input,
+                                "--plan-only")
+            self.assertIsNone(self.command("execute", plan.name, "--check"))
+            self.assertIn("No work started", self.output)
+            self.assertIsNone(self.command("execute", plan.name, "--only", 1, code=2))
+            write_json(self.input, issue(2))
+            self.assertIsNone(self.command("execute", plan.name, code=2))
+            self.assertEqual(provider.call_count, 1)
+            write_json(self.input, issue(1))
+            result = self.command("execute", plan.name)
+            self.assertTrue(run_report(result)["evidence_checked"])
+            self.assertEqual(saved_plans(self.runs)[0]["items"][0]["latest_execution"]["run"], str(result))
+            git(self.repo, "-c", "user.name=Test", "-c", "user.email=test@localhost",
+                "commit", "--allow-empty", "-m", "New base")
+            self.assertIsNone(self.command("execute", plan.name, code=2))
+            self.assertEqual(provider.call_count, 2)
 
     def test_grouped_skill_output_keeps_identity_and_ignores_untrusted_commands(self):
         finding = dict(issue(1), path="common.cpp", line=1, evidence="Observed value", checks=["unapproved"])
@@ -156,11 +249,44 @@ class BatchTests(unittest.TestCase):
         self.assertIsNone(self.invoke("--use-plan", plan / "batch.json", code=2))
         self.assertEqual(len(self.calls), 2)
 
+    def test_legacy_match_is_a_hint_and_original_warnings_survive_selective_execution(self):
+        plan = self.invoke()
+        (self.runs / ".inputs" / (plan.name + ".local.json")).unlink()
+        manifest = read_json(plan / "batch.json")
+        for key in ("summaries", "overlaps"):
+            del manifest[key]
+        write_json(plan / "batch.json", manifest)
+        result = self.invoke("--use-plan", plan / "batch.json", "--only", 2)
+        row, = batch_status(result)
+        self.assertEqual(row["batch"]["overlaps"], ["common.cpp"])
+        folder = Path(row["run"])
+        board = read_json(folder / "board.json")
+        del board["plan_id"]
+        write_json(folder / "board.json", board)
+        self.command("plans", "--id", plan.name)
+        first, second = json.loads(self.output)[0]["items"]
+        self.assertNotIn("matching_execution", first)
+        self.assertIsNone(second["latest_execution"])
+        self.assertEqual(second["matching_execution"]["run"], str(folder))
+        (folder / "plan.json").write_text("{}")
+        self.assertNotIn("matching_execution", saved_plans(self.runs)[0]["items"][1])
+
+    def test_provider_startup_failure_keeps_execution_link_and_cause(self):
+        plan = self.invoke()
+        with patch("sdlc_team.__main__.CopilotModel", side_effect=Blocked("Copilot unavailable")):
+            result = self.command("execute", plan.name, code=2)
+        self.assertEqual(read_json(result / "batch.json")["plan_id"], plan.name)
+        for item in saved_plans(self.runs)[0]["items"]:
+            self.assertEqual(item["latest_execution"]["status"], "blocked")
+            self.assertEqual(run_report(Path(item["latest_execution"]["run"]))["error"], "Copilot unavailable")
+
     def test_blocked_team_does_not_cancel_peers_or_let_unplanned_items_run(self):
         self.fail = ("plan", 1)
         partial = self.invoke(code=2)
         self.assertEqual([row["status"] for row in batch_status(partial)], ["blocked", "planned"])
         self.assertIsNone(self.invoke("--use-plan", partial / "batch.json", code=2))
+        self.assertIsNone(self.command("execute", partial.name, "--check", "--only", 2))
+        self.assertIn("Item 2", self.output)
         self.fail = None
         planned = self.invoke()
         self.fail = ("edit", 1)
@@ -183,7 +309,7 @@ class BatchTests(unittest.TestCase):
                 build.release()
 
         with patch("sdlc_team.workflow.verify", side_effect=single_build):
-            result = self.invoke("--use-plan", planned / "batch.json", "--teams", 2)
+            result = self.command("execute", planned.name)
         rows = batch_status(result)
         self.assertEqual({r["batch"]["team"] for r in rows}, {1, 2})
         self.assertEqual(len({r["branch"] for r in rows}), 2)
@@ -219,7 +345,7 @@ class BatchTests(unittest.TestCase):
             {"name": "Compile", "argv": [compiler, "/nologo", "common.cpp", "/Fe:check.exe"]},
             {"name": "Run", "argv": ["{checkout}/check.exe"]}]})
         plan = self.invoke()
-        result = self.invoke("--use-plan", plan / "batch.json", "--builds", 2)
+        result = self.command("execute", plan.name, "--builds", 2)
         for row in batch_status(result):
             report = run_report(Path(row["run"]))
             self.assertTrue(report["evidence_checked"])

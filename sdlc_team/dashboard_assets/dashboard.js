@@ -79,14 +79,14 @@ function select(id) {
   previous='';
   refresh();
 }
-function copyButton(path, title) {
+function copyButton(path, title, fallback='Copy this local path') {
   const b = button(title,'copy',async()=>{
     try {
       await navigator.clipboard.writeText(path);
       b.textContent='Copied';
       setTimeout(()=>{b.textContent=title;},1400);
     } catch {
-      window.prompt('Copy this local path',path);
+      window.prompt(fallback,path);
     }
   });
   b.title=path;
@@ -123,6 +123,26 @@ function batchPanel(r) {
   panel.append(rows);
   return panel;
 }
+function planPanel(r) {
+  const panel=div('note warn',el('strong','','Proposed work · No implementation or tests ran here.'));
+  if (r.plan?.count) {
+    const extra=r.plan.count-r.plan.files.length;
+    panel.append(div('','Planned files · '+r.plan.files.join(', ')+(extra?' and '+extra+' more':'')));
+  }
+  if (!r.plan?.id) {
+    panel.append(div('','Ask Copilot to review the saved plan and check its inputs before approving.'));
+    return panel;
+  }
+  const scope=r.batch?'item '+r.batch.number+' of batch '+r.plan.id:'plan '+r.plan.id;
+  const review='Use SDLC Team to show me '+scope+'. Explain the changes, checks, gaps and any prior runs. Do not start work.';
+  const approve='I approve only '+scope+'. Use SDLC Team to check the saved inputs and implement it. Stop if already started or the plan changed. Do not publish.';
+  const count=r.batch?.issues.length || 1;
+  panel.append(div('',count>1?'All '+count+' issues in this item share one approval.':null),
+    div('','Review the plan first. Paste a message into Copilot Chat to continue.'),
+    div('meta',copyButton(review,'Copy review request','Copy review request'),
+      copyButton(approve,r.batch?'Copy approval for item '+r.batch.number:'Copy approval message','Copy approval message')));
+  return panel;
+}
 function intro(r) {
   const state = evidence?.verified===false?'invalid':evidence?.verified?'checked':r.status;
   const card=div('panel intro',
@@ -134,7 +154,7 @@ function intro(r) {
     div('line path',code(r.run),copyButton(r.folder,'Copy run path')));
   if (r.batch?.phase==='execute') card.append(div('meta',code(r.branch),text('Independent branch · Combined changes untested')));
   if (r.batch?.overlaps.length) card.append(div('note warn','Shared files in the plans · '+r.batch.overlaps.join(', ')+'. Check for conflicts during PR review.'));
-  if (r.status==='planned') card.append(div('note warn','No implementation or tests ran in this entry. Review plan.md in Copilot before approving. Execution appears as a separate run.'));
+  if (r.status==='planned') card.append(planPanel(r));
   if (idle(r)) card.append(div('note warn','No board update for over five minutes. The runner may still be busy or may have stopped.'));
   if (r.status==='blocked'||r.error||r.questions.length) {
     card.append(div('note bad',el('strong','',r.blocked_during?'Blocked during '+label(r.blocked_during).toLowerCase():'Run blocked'),
