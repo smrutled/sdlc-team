@@ -155,6 +155,8 @@ def _shared_files(plans):
 
 
 def batch_status(directory):
+    from .delivery import delivery
+
     rows = []
     for child in sorted(directory.glob("*/board.json")):
         if not child.parent.name.startswith(directory.name + "-"):
@@ -163,7 +165,8 @@ def batch_status(directory):
         if not isinstance(board, dict) or not isinstance(board.get("batch"), dict):
             raise Blocked(f"Invalid team board in {child.parent}")
         rows.append({"run": str(child.parent), **{k: board.get(k) for k in
-                     ("batch", "plan_id", "issues", "status", "base", "candidate", "branch", "error")}})
+                     ("batch", "plan_id", "issues", "status", "base", "candidate", "branch", "error")},
+                     **delivery(child.parent, board)})
     if not rows:
         raise Blocked("No team boards found. Choose the directory containing the batch")
     return rows

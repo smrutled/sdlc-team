@@ -1,6 +1,6 @@
 # SDLC Team
 
-Tell GitHub Copilot what you want to change. The team proposes a plan, waits for you to approve it, then works in a separate copy of the project. You get the changes, test results and a review to check before publishing.
+Talk to one **SDLC Team chief** in GitHub Copilot. The chief assigns the work, keeps each ticket on its own branch and brings the results back to your chat. You decide which plans to run, what needs another pass and when to open a pull request. The dashboard is optional.
 
 ## Start from Git
 
@@ -12,10 +12,27 @@ You need Git, Python 3.12 or newer and the standalone GitHub Copilot CLI. Use yo
 
 | Where you work | How to open SDLC Team |
 | --- | --- |
-| Windows | Double-click **[Start SDLC Team.cmd](Start%20SDLC%20Team.cmd)** in File Explorer. It loads the plugin from this clone and selects the intake agent. |
+| Windows | Double-click **[Start SDLC Team.cmd](Start%20SDLC%20Team.cmd)** in File Explorer. It loads the plugin from this clone and selects the chief (`sdlc-intake`). |
 | VS Code | Open the cloned **sdlc-team** folder. In Copilot Chat select **SDLC Team** in the agent picker. If it is missing, ask the main agent to follow this folder's `AGENTS.md`. |
 | GitHub Copilot app | Open the clone as a local folder, choose **This computer** and ask Copilot to use SDLC Team from this folder. |
 | macOS or Linux | In the cloned folder run `python3 -m sdlc_team chat`. |
+
+## Work in one chat
+
+With a project and ticket access set up, a conversation might go like this.
+
+| When | What you can say |
+| --- | --- |
+| Start | “Plan APP-42 and APP-43 separately. Show me how you'll test each one.” |
+| Approve | “Run both plans in parallel.” |
+| Check progress | “What needs my attention? Show me what passed and what you couldn't verify.” |
+| Give feedback | “APP-42 still misses empty input. Plan a fix. Leave APP-43 alone.” |
+| Publish | “I reviewed APP-43. Open a draft PR against main.” |
+| After you merge | “I merged that PR. Check what landed and whether the other PRs have conflicts.” |
+
+If several PRs are in play, paste the PR link. The chief can find the saved work from a new chat on the same machine. Keep using the same toolkit clone and run folder.
+
+## Try a sample first
 
 > Which samples can I try on this computer?
 
@@ -63,6 +80,8 @@ The dashboard flags shared files. Teams can keep working on separate branches. A
 
 ## Watch progress live
 
+Select a run and choose **Message the chief**. Pick a question, add a note if needed, then **Copy message** and paste it into Copilot. The preview includes the run and, when available, its review commit. On a completed run choose **I merged the PR** and paste the PR link to ask the chief to check it. For line-specific feedback use **Review changes**.
+
 Double-click **[SDLC Dashboard.cmd](SDLC%20Dashboard.cmd)** on Windows, or run `python3 -m sdlc_team dashboard` from the clone on macOS or Linux. You can also ask Copilot **“Open the SDLC dashboard.”** Leave the dashboard terminal open while you work.
 
 The page opens in your browser. **Live** means the local server is watching for changes. If streaming is unavailable, the page checks every three seconds. **Follow latest** follows the most recently updated run. Click a run to stay with it. **Pause** freezes the display while the team keeps working.
@@ -81,6 +100,7 @@ Use one SDLC Team chat to coordinate several branches. Click **Review changes** 
 
 - **Want a change?** Select a diff line number, write your comment and click **Copy feedback**. Paste it into the same Copilot chat. The message identifies the exact run, commit and diff line. Closing the tab discards unsent notes.
 - **Happy with the change?** Click **Copy draft PR request** and paste the message into Copilot. Name the destination if needed. For example, “I reviewed APP-42. Open a draft pull request against main in our app repository. Leave it unmerged.”
+- **Merged it?** In the same chat, say “I merged PR #42 in our app repository. Check what landed.” A PR link works across chats. Copilot needs read access to the Git host and the saved run. Once it verifies the merge, the live dashboard shows **Merged** and flags any differences from the reviewed files. The dashboard watches local records only, so tell the chief when you merge.
 
 Copying a message does not send it. Each item has its own review. A ticket's tracker and the Git host can be different systems. If two teams changed the same file, check the combined result again before merging.
 

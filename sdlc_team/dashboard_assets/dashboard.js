@@ -9,14 +9,14 @@ const labels = {
   drafted:'Drafted', review:'Integrated', done:'Done', pass:'Passed', fail:'Failed', error:'Error',
   expected_failure:'Expected failure', detected:'Detected', survived:'Survived', inconclusive:'Inconclusive',
   changes_requested:'Changes requested', running:'Running', interrupted:'Interrupted', pending:'Pending', missing:'No result',
-  checked:'Evidence checked', invalid:'Evidence issue'
+  checked:'Evidence checked', invalid:'Evidence issue', merged:'Merged'
 };
 const roles = {'bug-hunter':'Bug hunter', 'feature-dev':'Feature developer', misc:'Generalist'};
-const good = ['pass','detected','done','checked'];
+const good = ['pass','detected','done','checked','merged'];
 const bad = ['blocked','fail','error','survived','changes_requested','invalid','interrupted'];
 const quiet = ['todo','pending','queued','drafted','ready_for_human_review','review','missing'];
 const warn = ['expected_failure','planned','inconclusive'];
-const terminal = ['ready_for_human_review','blocked','planned'];
+const terminal = ['ready_for_human_review','blocked','planned','merged','invalid'];
 const steps = ['Planning','Implementation','Verification','AI review','Your review'];
 const stage = {starting:0,planning:0,designing_tests:0,planned:0,checking_baseline:1,implementing:1,
   verifying:2,waiting_for_build:2,testing_mutations:2,repairing:1,reviewing:3,ready_for_human_review:4};
@@ -97,12 +97,14 @@ function timeline(r) {
   const route=div('stages');
   steps.forEach((s,i)=>{
     const cls=i===position?(r.status==='blocked'?'stop':'now'):i<position?'past':'';
-    route.append(div('step '+cls,text(String(i+1),'num'),text(s)));
+    route.append(div('step '+(r.merge?'past':cls),text(String(i+1),'num'),text(r.merge&&i===4?'Merged':s)));
   });
   return route;
 }
 let batchView={};
 function batchGroup(status) {
+  if (status==='merged') return 'Merged';
+  if (status==='invalid') return 'Blocked';
   if (status==='queued') return 'Queued';
   if (status==='blocked') return 'Blocked';
   if (status==='planned') return 'Planned';
@@ -177,7 +179,7 @@ function batchPanel(r) {
   function render() {
     const active=document.activeElement?.dataset.filter;
     filters.replaceChildren();
-    for (const name of ['All','Active','Queued',planning?'Planned':'Your review','Blocked','Shared files']) {
+    for (const name of ['All','Active','Queued',...(planning?['Planned']:['Your review','Merged']),'Blocked','Shared files']) {
       const total=r.peers.filter(p=>matches(p,name)).length;
       if (name==='Shared files'&&!total&&name!==view.filter) continue;
       const b=button('','filter',()=>chooseFilter(name));
@@ -253,15 +255,68 @@ function planPanel(r) {
       copyButton(approve,r.batch?'Copy approval for item '+r.batch.number:'Copy approval message','Copy approval message')));
   return panel;
 }
+// Keep generated instructions independent of free-form board text and logs.
+function messageTarget(r, commit) {
+  const ticket=/^[\w#.-]{1,70}$/.test(r.ticket_id)?'ticket '+r.ticket_id+', ':'';
+  const run=/^\d{8}-\d{6}-[0-9a-f]{8}(?:-\d{4,})?$/.test(r.run)?'run '+r.run:'';
+  const sha=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)?'commit '+commit:'';
+  return run||sha?ticket+[run,sha].filter(Boolean).join(', '):'';
+}
+function compose(r) {
+  const target=messageTarget(r,r.review_head);
+  const options=[];
+  if (r.merge) options.push(['Check the merge','Summarize the recorded merge, what matched and any gaps. Separate original tests from post-merge checks.']);
+  if (r.status==='blocked'||r.status==='invalid') options.push(['Explain the blocker','Identify the first failure, show the evidence and suggest the smallest next step. Do not retry yet.']);
+  if (r.status==='planned') options.push(['Explain the plan','Explain the proposed changes, checks, risks and any previous executions. Do not start implementation.']);
+  if (r.status==='ready_for_human_review') options.push(['Show the evidence','Check the exact run and commit. What changed, which tests ran and what should I review?']);
+  options.push(['What needs attention?','Summarize progress, blockers and the next decision for this run.']);
+  if (r.batch) options.push(['Check all teams','Summarize this entire batch by ticket. Show blockers, pending decisions and shared files first.']);
+  if (r.status==='ready_for_human_review'&&!r.sample&&r.review_head) {
+    options.push(['I merged the PR','I merged the PR. Confirm the host and exact commit before recording the merge locally. Check related open PRs. Ask for the link if unclear.',true]);
+  }
+  const dialog=el('dialog','review-dialog chief-dialog');
+  dialog.setAttribute('aria-label','Message the chief');
+  const choices=div('controls');
+  const notes=el('textarea','review-notes');
+  notes.setAttribute('aria-label','Optional message');
+  const preview=div('message-preview');
+  const actions=div('line');
+  let chosen=0;
+  function update() {
+    const [,request,merge]=options[chosen];
+    const body='SDLC Team, use '+target+'. '+request+
+      (merge?' Do not change the remote or ticket.':' Read only. Do not start work or publish.')+
+      (notes.value.trim()?'\n\n'+notes.value.trim():'');
+    preview.textContent=body;
+    const copy=copyButton(body,'Copy message','Copy this message for Copilot');
+    copy.className='primary';
+    actions.replaceChildren(text('Paste into Copilot Chat. Nothing is sent here.','small'),copy);
+  }
+  function choose(index) {
+    chosen=index;
+    [...choices.children].forEach((b,i)=>b.setAttribute('aria-pressed',String(i===index)));
+    notes.placeholder=options[chosen][2]?'Paste the PR link if needed':'Add a question or context (optional)';
+    update();
+  }
+  options.forEach(([title],i)=>choices.append(button(title,'',()=>choose(i))));
+  notes.oninput=update;
+  choose(0);
+  dialog.append(div('line',el('h2','','Message the chief'),button('Close','',()=>dialog.close())),
+    div('bold',title(r)),choices,notes,text('Message preview','small'),preview,actions);
+  dialog.onclose=()=>dialog.remove();
+  document.body.append(dialog);
+  dialog.showModal();
+}
 function intro(r) {
-  const state = evidence?.verified===false?'invalid':evidence?.verified?'checked':r.status;
+  const state = evidence?.verified===false?'invalid':evidence?.verified&&!r.merge?'checked':r.status;
   const card=div('panel intro',
     div('line',div('eyebrow',[r.sample?'Practice run':r.project||r.group,r.batch?'Item '+r.batch.number:'',r.ticket_source,r.ticket_id].filter(Boolean).join(' / ')||'Local run'),badge(state)),
     el('h1','',title(r)),
     div('meta',text('Updated '+clock(r.updated)),r.model?text('Requested model · '+r.model):null,
       r.candidate?code(r.candidate):r.base?code('Base '+r.base):null),
     timeline(r),
-    div('line path',code(r.run),copyButton(r.folder,'Copy run path')));
+    div('line path',div('meta',code(r.run),copyButton(r.folder,'Copy run path')),
+      messageTarget(r,r.review_head)?button('Message the chief','',()=>compose(r)):null));
   if (r.current&&!terminal.includes(r.status)) card.append(div('note active',el('strong','','Current work'),r.current));
   if (r.batch?.phase==='execute') card.append(div('meta',code(r.branch),text('Independent branch · Combined changes untested')));
   if (r.batch?.overlaps.length) card.append(div('note warn','Shared files in the plans · '+r.batch.overlaps.join(', ')+'. Check for conflicts during PR review.'));
@@ -271,12 +326,23 @@ function intro(r) {
     card.append(div('note bad',el('strong','',r.blocked_during?'Blocked during '+label(r.blocked_during).toLowerCase():'Run blocked'),
       div('',r.questions.join(' ')||r.error||'Check the saved run summary for details.')));
   }
-  if (r.status==='ready_for_human_review') {
+  if (r.status==='invalid') card.append(div('note bad','Merge record is inconsistent. Ask Copilot to check the saved evidence.'));
+  if (r.merge) {
+    const m=r.merge;
+    card.append(div('note '+(m.same_tree?'good':'warn'),
+      div('line',text('Merged into '+m.target,'bold'),code(m.landed.slice(0,12))),
+      m.review_ref?div('small',m.review_ref):null,
+      div('',m.same_tree?'The merged files match the reviewed commit.':'Merged files differ from the reviewed commit. Verify the merged version separately.'),
+      div('small','Checks below cover the original candidate. Merge recorded '+clock(Date.parse(m.recorded_at))+'.')));
+  }
+  if (r.status==='ready_for_human_review'||r.merge) {
     const b=button(checking?'Checking…':'Recheck evidence','',()=>verify(false));
-    const open=button('Review changes','primary',()=>verify(true));
+    const open=button(r.merge?'View original diff':'Review changes','primary',()=>verify(true));
     b.disabled=open.disabled=checking;
-    const message=evidence?.verified?'Saved evidence checked at '+evidence.when+'. Review the diff before requesting a PR.':
+    const message=checking?'Checking the saved proof and comparing the diff with Git. Large changes may take a moment.':
+      evidence?.verified?'Saved evidence checked at '+evidence.when+(r.merge?'.':'. Review the diff before requesting a PR.'):
       evidence?'Could not verify this run. Ask Copilot for the failure details before proceeding.':
+      r.merge?'View the original changes or recheck their saved evidence.':
       'Review changes checks the saved evidence and opens the local diff. Nothing is published here.';
     card.append(div('note review-actions '+(evidence?.verified?'good':evidence?'bad':'active'),text(message),div('controls',open,b)));
     if (evidence?.unreported?.length) card.append(div('note warn','Declared names absent from CTest reports · '+evidence.unreported.join(', ')));
@@ -367,8 +433,8 @@ function updateTimes() {
   const r=current?.selected;
   if (!r||!$('elapsed')) return;
   const ago=Math.max(0,Date.now()-r.updated);
-  const span=terminal.includes(r.status)?r.updated-r.started:Date.now()-r.started;
-  $('elapsed').textContent=(r.started&&span>=0?duration(span)+(terminal.includes(r.status)?' recorded':' since start')+' · ':'')+
+  const span=r.merge?null:terminal.includes(r.status)?r.updated-r.started:Date.now()-r.started;
+  $('elapsed').textContent=(r.started&&span!=null&&span>=0?duration(span)+(terminal.includes(r.status)?' recorded':' since start')+' · ':'')+
     (ago<1000?'Updated just now':'Updated '+duration(ago)+' ago');
 }
 function activityPanel(r) {
@@ -427,9 +493,7 @@ function reviewChanges(r, data) {
   const draft=reviewDrafts.get(key)||{line:null,comment:''};
   reviewDrafts.set(key,draft);
   // Use generated identifiers only. Never insert code, titles or arbitrary paths into a chat instruction.
-  const ticket=/^[\w#.-]{1,70}$/.test(r.ticket_id)?'ticket '+r.ticket_id+', ':'';
-  const run=/^\d{8}-\d{6}-[0-9a-f]{8}(?:-\d{4,})?$/.test(r.run)?'run '+r.run+', ':'';
-  const target=ticket+run+'commit '+data.commit;
+  const target=messageTarget(r,data.commit);
   const dialog=el('dialog','review-dialog');
   dialog.setAttribute('aria-label','Review changes');
   const close=button('Close','',()=>dialog.close());
@@ -448,8 +512,12 @@ function reviewChanges(r, data) {
     const pr='I reviewed '+target+'. Recheck the exact saved evidence, confirm the repository and target branch, and open a draft PR for this commit. Stop if ambiguous or already submitted. Do not merge or close the ticket.';
     const copy=copyButton(feedback,'Copy feedback','Copy review feedback');
     copy.disabled=!draft.comment.trim();
+    if (r.merge||data.merged) {
+      actions.replaceChildren(text('Merged · Send feedback as a follow-up.','small'),copy);
+      return;
+    }
     const request=copyButton(pr,'Copy draft PR request','Copy draft PR request');
-    request.disabled=!run||!!draft.comment.trim()||!!draft.line||!!r.sample;
+    request.disabled=!messageTarget(r,'')||!!draft.comment.trim()||!!draft.line||!!r.sample;
     actions.replaceChildren(text('Paste one message into Copilot Chat.','small'),div('controls',copy,request));
   }
   notes.oninput=()=>{draft.comment=notes.value;messages();};
@@ -531,6 +599,7 @@ async function refresh() {
       evidence=null;
       if (next.selected?.id!==current?.selected?.id) round=null;
     }
+    if (next.selected?.merge && !current?.selected?.merge) document.querySelector('dialog.review-dialog:not(.chief-dialog)')?.close();
     current=next;
     failed=false;
     lastRefresh=Date.now();

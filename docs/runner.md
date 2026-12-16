@@ -328,6 +328,14 @@ git show SOURCE-BRANCH
 
 Compare the imported commit with `verified_commit` in `handoff.json`. The runner stops with local artifacts. For publication, name the destination remote or review service and the requested action. The `sdlc-handoff` skill supports host-specific submission through your chosen integration, subject to explicit authorization. A local review requires neither a tracker nor a remote.
 
+### After a merge
+
+Tell the chief “I merged PR #42” with the review link. The [handoff skill](../skills/sdlc-handoff/SKILL.md#after-a-merge) reads the host and resolves the original execution. The local dashboard has no host credentials or polling loop for PRs.
+
+The local `record-merge` command relies on the caller to identify the host and supply its observations. It rechecks saved evidence, compares the recorded head and approved target, checks the local tracking ref against the supplied tip and verifies Git ancestry. It recognizes an exact commit, a two-parent merge with the candidate as second parent, or a single replacement commit on the original base with an identical tree. Other rewritten histories require manual inspection. A merge can include additional changes. Check `same_tree` before relying on the original review.
+
+The command writes a checksummed `merge.json` beside the original board. It records a point-in-time observation. It cannot authenticate the caller, attest to current host state or prove that tests ran on the landing. Run history, saved plan links and the dashboard show the recorded outcome without rewriting candidate proof. The dashboard refreshes when this local file changes.
+
 ### Moving an existing setup to 0.10
 
 Use `--ticket` for file intake, `ticket_id` for optional IDs, `mcp-ticket` for connector reads and `handoff.md` for new review summaries. Use a fresh clone after the history rewrite. Keep any private settings and previous runs separate. Older boards may require lookup by run directory. Regenerate and approve plans created under an earlier ticket schema before implementation.

@@ -6,6 +6,7 @@ from . import qa
 from .build_map import related_test_names
 from .checks import log_excerpt
 from .common import Blocked, read_json
+from .delivery import delivery
 from .evidence import check_ctest, digest
 from .job import validate_checks, validate_limits
 from .protocol import review
@@ -70,6 +71,13 @@ def _matching_runs(root, issue, source):
         yield path.parent, board
 
 
+def _delivery_summary(folder, board):
+    try:
+        return delivery(folder, board)
+    except (OSError, Blocked):
+        return {"status": "invalid"}
+
+
 def recent_runs(root, issue=None, source=None, *, commit=None, run_id=None):
     rows = []
     for folder, board in _matching_runs(root, issue, source):
@@ -79,7 +87,8 @@ def recent_runs(root, issue=None, source=None, *, commit=None, run_id=None):
         rows.append({"run": str(folder), "ticket_id": board.get("ticket_id"), "ticket_source": board.get("ticket_source"),
                      **{k: board[k] for k in ("batch", "issues", "plan_id") if k in board},
                      "sample": board.get("sample"), "project": board.get("project"), "goal": board.get("goal"),
-                     "status": board["status"], "base": board.get("base"), "candidate": board.get("candidate")})
+                     "status": board["status"], "base": board.get("base"), "candidate": board.get("candidate"),
+                     **_delivery_summary(folder, board)})
         if len(rows) == 15:
             break
     return rows
@@ -108,10 +117,11 @@ def saved_plans(root, issue=None, source=None, plan_id=None):
         number = batch.get("number")
         if batch and type(number) is not int:
             continue
+        status = _delivery_summary(folder, board).get("status", board["status"])
         if isinstance(board.get("plan_id"), str):
-            latest.setdefault((board["plan_id"], number), {"run": str(folder), "status": board["status"]})
+            latest.setdefault((board["plan_id"], number), {"run": str(folder), "status": status})
         elif batch.get("phase") == "execute" and isinstance(board.get("base"), str):
-            unlinked.setdefault((board["base"], number), []).append((folder, board["status"]))
+            unlinked.setdefault((board["base"], number), []).append((folder, status))
         if batch.get("phase") != "plan" and (batch or board["status"] != "planned"):
             continue
         directory = folder.parent if batch else folder
@@ -318,6 +328,7 @@ def run_report(root, *, include_diff=False):
                 result["planned_mutations"] = [m["name"] for m in plan["job"]["checks"][-1]["qa"].get("mutations", [])]
         if board["status"] == "ready_for_human_review":
             result.update(check_ready_evidence(root, board, include_diff=include_diff))
+            result.update(delivery(root, board))
         return result
     except (KeyError, TypeError, AttributeError, IndexError, ValueError, OSError) as error:
         raise Blocked(f"Incomplete or unreadable run evidence. {error}") from error

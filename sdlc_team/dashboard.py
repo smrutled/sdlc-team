@@ -11,6 +11,7 @@ from threading import Event, Lock
 from time import monotonic
 
 from .common import Blocked, read_json
+from .delivery import delivery
 from .report import check_plan_files, run_report
 from .saved_plans import PLAN_ID
 
@@ -97,12 +98,16 @@ def _overview(folder, board, stamp, run_id):
     active = board.get("in_progress") or {}
     working = [_text(t.get("title") or name, 120) for name, t in board["tickets"].items()
                if t.get("state") == "working"]
+    try:
+        outcome = delivery(folder, board)
+    except BAD_DATA:
+        outcome = {"status": "invalid"}
     return {"id": run_id, "plan_id": _text(board.get("plan_id")),
             "current": _text(active.get("current"), 120) or " · ".join(working[:2]),
             "updated": stamp // 1_000_000, "run": folder.name,
             "batch": _batch(folder, board),
             **{key: _text(board.get(key)) for key in
-               ("project", "ticket_id", "ticket_source", "goal", "status", "sample")}}
+               ("project", "ticket_id", "ticket_source", "goal", "status", "sample")}, **outcome}
 
 
 def _plan_preview(root, folder, board):
@@ -145,6 +150,7 @@ def _details(folder, board):
     return {"folder": str(folder), "rounds": rounds, "tickets": tickets, "activity": events,
             "started": board.get("started_at") if type(board.get("started_at")) is int else None,
             "branch": _text(board.get("branch")),
+            "review_head": _text(board.get("candidate"), 65) if board.get("status") == "ready_for_human_review" else "",
             "base": _text(board.get("base"), 12), "candidate": _text(board.get("candidate"), 12),
             "checks": _strings(board.get("planned_checks")), "error": _text(board.get("error"), 900),
             "questions": _strings(board.get("questions")), "blocked_during": _text(board.get("blocked_during")),
@@ -179,6 +185,8 @@ def snapshot(root, selected="", *, recheck=False, changes=False):
         path = folder / "board.json"
         try:
             stamp = path.stat().st_mtime_ns
+            if (folder / "merge.json").exists():
+                stamp = max(stamp, (folder / "merge.json").stat().st_mtime_ns)
             records.append((stamp, folder))
         except OSError:
             skipped += 1
@@ -207,6 +215,7 @@ def snapshot(root, selected="", *, recheck=False, changes=False):
                     if report["evidence_checked"] is not True or report["candidate"] != board["candidate"]:
                         return {"verified": False}
                     result = {"verified": True, "candidate": report["candidate"][:12], "commit": report["candidate"],
+                              "merged": "merge" in report,
                               "unreported": _strings(report.get("declared_test_names", {}).get("absent_from_ctest_reports"))}
                     if changes:
                         result["diff"] = report["diff"]
@@ -346,6 +355,9 @@ class Dashboard(ThreadingHTTPServer):
                     try:
                         state = (folder / "board.json").stat()
                         stamps[folder] = (state.st_mtime_ns, state.st_size, state.st_ino)
+                        merge = folder / "merge.json"
+                        if merge.exists():
+                            stamps[merge] = merge.stat().st_mtime_ns
                     except OSError:
                         continue
                 inputs = self.root / ".inputs"

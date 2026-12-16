@@ -8,6 +8,7 @@ from examples.create_demo import create_demo
 from sdlc_team.checks import log_excerpt
 from sdlc_team.common import Blocked, read_json, repo_path, write_json
 from sdlc_team.dashboard import snapshot
+from sdlc_team.delivery import record_merge
 from sdlc_team.job import load_job
 from sdlc_team.protocol import edits, plan_tasks
 from sdlc_team.providers import Completion, TruncatedReply
@@ -316,6 +317,69 @@ class WorkflowTests(unittest.TestCase):
             if path == "proof-1/check-1.log":
                 self.assertFalse(snapshot(self.root, key, recheck=True)["verified"])
             file.write_bytes(original)
+
+    def test_merge_requires_matching_run_host_tip_and_git_history(self):
+        run = self.workflow("merge", ScriptedModel(True), ticket_id="DEMO-78")
+        run.execute()
+        root = run.run_dir
+        board = (root / "board.json").read_bytes()
+        candidate = head(root / "candidate")
+        checkout = self.root / "target"
+        git(self.root, "clone", str(root / "candidate"), str(checkout))
+        base = self.original_commit
+        git(checkout, "update-ref", "refs/remotes/origin/main", candidate)
+        args = dict(commit=candidate, landed=candidate, target="main", tip=candidate)
+        for change in (dict(commit=base), dict(target="other"), dict(tip=base), dict(landed=base),
+                       dict(landed="HEAD"), dict(landed="f" * 40), dict(review_ref="https://example.com/x?a=b")):
+            with self.subTest(change=change), self.assertRaises(Blocked):
+                record_merge(root, checkout, **{**args, **change})
+        self.assertFalse((root / "merge.json").exists())
+        result = record_merge(root, checkout, **args)
+        self.assertEqual(result["match"], "exact_commit")
+        self.assertTrue(result["same_tree"])
+        self.assertEqual(record_merge(root, checkout, **args), result)
+        args["review_ref"] = "example.org:3000/acme/engine#14"
+        result = record_merge(root, checkout, **args)
+        self.assertEqual(result["review_ref"], args["review_ref"])
+        with self.assertRaises(Blocked):
+            record_merge(root, checkout, **{**args, "review_ref": "example.org:3000/acme/engine#15"})
+        self.assertEqual(run_report(root)["status"], "merged")
+        self.assertEqual(recent_runs(self.root, "demo-78")[0]["merge"], result)
+        selected = snapshot(self.root)["selected"]
+        self.assertEqual(selected["status"], "merged")
+        self.assertTrue(snapshot(self.root, selected["id"], changes=True)["merged"])
+        self.assertEqual((root / "board.json").read_bytes(), board)
+        write_json(root / "merge.json", {**read_json(root / "merge.json"), "target": "other"})
+        with self.assertRaises(Blocked):
+            run_report(root)
+        self.assertEqual(snapshot(self.root)["selected"]["status"], "invalid")
+        self.assertFalse(snapshot(self.root, selected["id"], recheck=True)["verified"])
+
+    def test_merge_compares_trees_for_squash_and_conflict_resolution(self):
+        run = self.workflow("merge", ScriptedModel(True))
+        run.execute()
+        root = run.run_dir
+        repo = root / "candidate"
+        candidate, base = head(repo), self.original_commit
+
+        def commit_tree(tree, *parents):
+            return git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                       "commit-tree", tree + "^{tree}", *parents, "-m", "Test merge").decode().strip()
+
+        squash = commit_tree(candidate, "-p", base)
+        changed = commit_tree(base, "-p", base, "-p", candidate)
+        unrelated = commit_tree(base, "-p", base)
+        for landed in (unrelated, squash, changed):
+            git(repo, "update-ref", "refs/remotes/origin/main", landed)
+            args = dict(commit=candidate, target="main", tip=landed, landed=landed)
+            if landed == unrelated:
+                with self.assertRaises(Blocked):
+                    record_merge(root, repo, **args)
+                continue
+            result = record_merge(root, repo, **args)
+            self.assertEqual(result["same_tree"], landed == squash)
+            self.assertEqual(result["match"], "equivalent_tree" if landed == squash else "merge_parent")
+            (root / "merge.json").unlink()
 
     def test_chat_plugin_exposes_status_skill_and_matching_marketplace_version(self):
         root = Path(__file__).resolve().parents[1]

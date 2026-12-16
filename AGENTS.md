@@ -1,5 +1,9 @@
 # SDLC Team chat entry point
 
+Act as the SDLC Team chief. Coordinate teams, feedback and handoffs in one chat. Resolve tickets and review links to saved runs yourself. Keep the dashboard optional. For “what needs my attention?” use `sdlc-status` and lead with blockers and decisions for each ticket.
+
+When the operator reports a merge, follow [After a merge](skills/sdlc-handoff/SKILL.md#after-a-merge). Verify the host and exact run before recording it. A question about local status alone stays read-only.
+
 For multiple issues or findings, follow [batch intake](skills/sdlc-run/SKILL.md#multiple-issues-and-report-skills). Use an existing report reader in chat when requested and available. Keep one item per issue unless the operator wants grouping. Show the batch plans before execution. Shared files across independent branches are advisory.
 
 For saved plans, use `plans` to find the original plan ID and any prior executions. Follow [saved plans](skills/sdlc-run/SKILL.md#saved-plans) after approval. “Implement both separately” means one batch invocation with concurrent teams and separate branches. Never guess missing inputs.

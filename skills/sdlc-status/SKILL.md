@@ -31,6 +31,8 @@ When the operator asks for a second opinion, a parallel plan review or a critiqu
 
 ## Answer in chat
 
+For “what needs my attention?” reconcile the known tickets with `recent`, `plans` and the relevant `report` results. For an identified batch, use `batch-status` for all items. Show each ticket once with its latest linked execution. Omit other projects, sources and superseded attempts. Put blocked work, pending approvals, review requests and merged changes with different trees first. Include a next action in plain language when needed. If only a local receipt is available, give its `review_ref` and identify unverified host state. Do not recommend closing a ticket whose state is unknown. Leave the dashboard optional.
+
 For “what plans can I review?” use `python -m sdlc_team plans`. It lists up to 15 recent plan groups. Filter by `--issue` and `--source` when helpful. A ticket filter returns only matching items. Use `plans --id <plan-id>` for a complete batch or older plan. Show item numbers, ticket IDs, any grouping and the plan ID. Read the corresponding reports and link to the plan summaries. A review request never authorizes execution.
 
 Check each item's `latest_execution` before calling it outstanding. Older batches may have a `matching_execution` with an identical plan but no explicit link. Treat that as a lead and check its report. Missing links cannot establish that work never started. Use `recent` if necessary. Distinguish planning failures from execution failures and check candidate evidence separately. For explicit approval switch to “Saved plans” in `sdlc-run`.
@@ -46,4 +48,6 @@ For a batch, use `python -m sdlc_team batch-status <directory>` on the exact bat
 
 The plan's repository map contains static hints. If a verified report includes `declared_test_names`, distinguish passing CTest name matches from names absent from the reports. Mention relevant gaps. A name match does not establish code coverage. Other test systems may use different names.
 
-Use a brief answer by default. Share more detail for investigation. Never imply that the candidate changed the original checkout or was merged.
+For `merged`, report the recorded target and landed SHA, when checked, and whether the trees matched. The test evidence covers the original candidate. Flag any difference and recommend separate verification. Do not claim current branch state, post-merge tests, issue closure or deployment from this record. Route “I merged it” to “After a merge” in `sdlc-handoff`. For feedback on merged code, plan from the latest target after confirming the new scope.
+
+Use a brief answer by default. Never infer a merge from a completed candidate alone.

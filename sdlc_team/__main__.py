@@ -104,6 +104,15 @@ def parse_args(argv=None):
     recent.add_argument("--run-id", help="Match the exact run folder name, including batch item suffix")
     report = commands.add_parser("report", help="Check saved run evidence and summarize it for chat")
     report.add_argument("run_dir", type=Path)
+    merge = commands.add_parser("record-merge", help="Verify a reported merge against a fresh target checkout")
+    merge.add_argument("run_dir", type=Path)
+    merge.add_argument("--repo", required=True, type=Path, help="Checkout of the destination repository")
+    merge.add_argument("--remote", default="origin")
+    merge.add_argument("--review-ref", help="Confirmed host/team/project#42, without credentials")
+    merge.add_argument("--target", required=True, help="Destination branch")
+    merge.add_argument("--commit", required=True, help="Full reviewed source SHA from the host")
+    merge.add_argument("--landed", required=True, help="Full merge or squash SHA from the host")
+    merge.add_argument("--tip", required=True, help="Current destination SHA from the host")
     agents = commands.add_parser("export-agents", help="Write native Copilot custom agent profiles")
     agents.add_argument("destination", type=Path, help="For example, a repository's .github/agents directory")
     tools = commands.add_parser("mcp-tools", help="List an existing MCP server's tools and argument schemas")
@@ -170,8 +179,20 @@ def main():
 
             print(json.dumps(batch_status(args.directory.resolve()), indent=2))
             return 0
+        if args.command == "record-merge":
+            from .delivery import record_merge
+
+            result = record_merge(args.run_dir.resolve(), args.repo.resolve(), commit=args.commit,
+                                  landed=args.landed, target=args.target, tip=args.tip, remote=args.remote,
+                                  review_ref=args.review_ref)
+            print(json.dumps(result, indent=2))
+            return 0
         if args.command == "status":
-            print(json.dumps(read_json(args.run_dir / "board.json"), indent=2, ensure_ascii=True))
+            from .delivery import delivery
+
+            folder = args.run_dir.resolve()
+            board = read_json(folder / "board.json")
+            print(json.dumps({**board, **delivery(folder, board)}, indent=2, ensure_ascii=True))
             return 0
         if args.command in ("recent", "plans", "report"):
             from .report import recent_runs, run_report, saved_plans
