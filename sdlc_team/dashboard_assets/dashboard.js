@@ -101,26 +101,131 @@ function timeline(r) {
   });
   return route;
 }
+let batchView={};
+function batchGroup(status) {
+  if (status==='queued') return 'Queued';
+  if (status==='blocked') return 'Blocked';
+  if (status==='planned') return 'Planned';
+  if (status==='ready_for_human_review') return 'Handoff';
+  return 'Active';
+}
 function batchPanel(r) {
+  if (batchView.group!==r.group) batchView={group:r.group,filter:'All',picked:new Set(),query:''};
+  const view=batchView;
   const count=r.peers.reduce((sum,p)=>sum+p.batch.issues.length,0);
-  const blocked=r.peers.filter(p=>p.status==='blocked').length;
-  const stageName=r.batch.phase==='plan'?'Batch planning':'Batch execution';
-  const panel=div('panel batch-panel',div('section-head',el('h2','',stageName),
-    text(count+' issues · '+r.peers.length+' items · '+blocked+' blocked',blocked?'failure':'small')));
+  const planning=r.batch.phase==='plan';
+  const panel=div('panel batch-panel',div('section-head',el('h2','',planning?'Batch planning':'Batch execution'),
+    text(count+(count===1?' issue':' issues')+' · '+r.peers.length+(r.peers.length===1?' item':' items'),'small')));
+  const filters=div('filters');
   const rows=div('batch-rows');
-  for (const peer of r.peers) {
-    const b=peer.batch;
-    for (const issue of b.issues) {
-      const identity=[issue.ticket_source,issue.ticket_id].filter(Boolean).join(' / ');
-      const details=div('issue-name',identity?div('small',identity):null,div('bold',issue.title));
-      const buttonRow=button(div('batch-item',
-        div('item-num',text('Item '+b.number,'bold'),div('small',b.team?'Team '+b.team:'Unassigned')),
-        details,badge(peer.status)),'batch-select',()=>select(peer.id));
-      buttonRow.setAttribute('aria-current',String(peer.id===r.id));
-      rows.append(buttonRow);
+  const actions=div('selection');
+  const eligible=r.peers.filter(p=>p.selectable);
+  const query=el('input','batch-search');
+  query.type='search';
+  query.placeholder='Find a ticket, team or shared file in this batch';
+  query.setAttribute('aria-label','Search this batch');
+  query.value=view.query;
+  query.oninput=()=>{
+    pinBatch();
+    view.query=query.value;
+    rows.scrollTop=0;
+    render();
+  };
+  const selected=()=>eligible.filter(p=>view.picked.has(p.id));
+  function pinBatch() {
+    if (!pinned) {
+      pinned=r.id;
+      sequence++;
+      $('follow').setAttribute('aria-pressed','false');
     }
   }
-  panel.append(rows);
+  function chooseFilter(name) {
+    pinBatch();
+    view.filter=name;
+    rows.scrollTop=0;
+    render();
+  }
+  function matches(p,name) {
+    if (view.query.trim()&&![issueText(p),'item '+p.batch.number,p.batch.team?'team '+p.batch.team:'',
+        ...p.batch.overlaps,p.current].join(' ').toLowerCase().includes(view.query.toLowerCase().trim())) return false;
+    return name==='All'||(name==='Shared files'?p.batch.overlaps.length>0:batchGroup(p.status)===name);
+  }
+  function selection() {
+    const picked=selected();
+    const numbers=picked.map(p=>p.batch.number).join(', ');
+    const scope=(picked.length===1?'item ':'items ')+numbers+' of batch '+r.approval_id;
+    const issues=picked.reduce((n,p)=>n+p.batch.issues.length,0);
+    actions.replaceChildren();
+    if (!eligible.length) return;
+    const hidden=picked.filter(p=>!matches(p,view.filter)).length;
+    const selectionLabel=(picked.length===1?'Item ':'Items ')+numbers+' · '+issues+' issue'+(issues===1?'':'s');
+    actions.append(div('line',text(picked.length?selectionLabel:'Select items to review or approve together','bold'),
+      button(picked.length?'Clear selection':'Select visible','copy',()=>{
+        pinBatch();
+        view.picked.clear();
+        if (!picked.length) for (const p of eligible) if (matches(p,view.filter)) view.picked.add(p.id);
+        render();
+      })));
+    if (!picked.length) return;
+    if (hidden) actions.append(div('shared',hidden+' selected outside this filter. The message includes every selected item.'));
+    const review='Use SDLC Team to review only '+scope+'. Get a second opinion on each plan using Copilot subagents if available. Explain gaps and prior runs. Do not implement.';
+    const approval='I approve only '+scope+'. Check the saved inputs and prior runs. Stop if already started or changed. Implement the selection in one SDLC Team batch on separate branches at the saved concurrency. Do not publish.';
+    actions.append(div('meta',text('Paste into Copilot Chat. Copying starts no work.'),
+      copyButton(review,'Copy review request','Copy review request'),
+      copyButton(approval,'Copy approval for selection','Copy approval message')));
+  }
+  function render() {
+    const active=document.activeElement?.dataset.filter;
+    filters.replaceChildren();
+    for (const name of ['All','Active','Queued',planning?'Planned':'Handoff','Blocked','Shared files']) {
+      const total=r.peers.filter(p=>matches(p,name)).length;
+      if (name==='Shared files'&&!total&&name!==view.filter) continue;
+      const b=button('','filter',()=>chooseFilter(name));
+      b.replaceChildren(text(name),text(String(total),'filter-count'));
+      b.dataset.filter=name;
+      b.setAttribute('aria-pressed',String(name===view.filter));
+      filters.append(b);
+      if (name===active) b.focus({preventScroll:true});
+    }
+    const top=rows.scrollTop;
+    rows.replaceChildren();
+    for (const peer of r.peers.filter(p=>matches(p,view.filter))) {
+      const b=peer.batch;
+      const details=div('issue-name');
+      for (const issue of b.issues) {
+        const identity=[issue.ticket_source,issue.ticket_id].filter(Boolean).join(' / ');
+        details.append(div('',identity?div('small',identity):null,div('bold',issue.title)));
+      }
+      if (peer.current&&!terminal.includes(peer.status)) details.append(div('now-working',peer.current));
+      if (b.overlaps.length) details.append(div('shared','Shared · '+b.overlaps.join(', ')));
+      const line=div('batch-line');
+      if (peer.selectable) {
+        const check=el('input','pick');
+        check.type='checkbox';
+        check.checked=view.picked.has(peer.id);
+        check.setAttribute('aria-label','Select item '+b.number);
+        check.onchange=()=>{
+          pinBatch();
+          if (check.checked) view.picked.add(peer.id); else view.picked.delete(peer.id);
+          selection();
+        };
+        line.append(check);
+      }
+      const row=button(div('batch-item',
+        div('item-num',text('Item '+b.number,'bold'),div('small',b.team?'Team '+b.team:'Unassigned')),
+        details,badge(peer.status)),'batch-select',()=>select(peer.id));
+      row.setAttribute('aria-current',String(peer.id===r.id));
+      line.append(row);
+      if (peer.execution) line.append(button('View run','copy',()=>select(peer.execution)));
+      rows.append(line);
+    }
+    if (!rows.childElementCount) rows.append(div('hint','No items match this filter.'));
+    rows.scrollTop=top;
+    selection();
+  }
+  if (r.peers.length>6||view.query) panel.append(query);
+  panel.append(filters,rows,actions);
+  render();
   return panel;
 }
 function planPanel(r) {
@@ -128,6 +233,11 @@ function planPanel(r) {
   if (r.plan?.count) {
     const extra=r.plan.count-r.plan.files.length;
     panel.append(div('','Planned files · '+r.plan.files.join(', ')+(extra?' and '+extra+' more':'')));
+  }
+  const prior=r.peers?.find(p=>p.id===r.id)?.execution;
+  if (prior) {
+    panel.append(div('line',text('This item has a linked execution.'),button('View latest execution','copy',()=>select(prior))));
+    return panel;
   }
   if (!r.plan?.id) {
     panel.append(div('','Ask Copilot to review the saved plan and check its inputs before approving.'));
@@ -152,6 +262,7 @@ function intro(r) {
       r.candidate?code(r.candidate):r.base?code('Base '+r.base):null),
     timeline(r),
     div('line path',code(r.run),copyButton(r.folder,'Copy run path')));
+  if (r.current&&!terminal.includes(r.status)) card.append(div('note active',el('strong','','Current work'),r.current));
   if (r.batch?.phase==='execute') card.append(div('meta',code(r.branch),text('Independent branch · Combined changes untested')));
   if (r.batch?.overlaps.length) card.append(div('note warn','Shared files in the plans · '+r.batch.overlaps.join(', ')+'. Check for conflicts during PR review.'));
   if (r.status==='planned') card.append(planPanel(r));
@@ -246,6 +357,45 @@ function verification(r) {
   }
   return panel;
 }
+let expandedActivity='';
+function duration(ms) {
+  const sec=Math.floor(ms/1000);
+  return sec<60?sec+'s':sec<3600?Math.floor(sec/60)+'m '+sec%60+'s':Math.floor(sec/3600)+'h '+Math.floor(sec/60)%60+'m';
+}
+function updateTimes() {
+  const r=current?.selected;
+  if (!r||!$('elapsed')) return;
+  const ago=Math.max(0,Date.now()-r.updated);
+  const span=terminal.includes(r.status)?r.updated-r.started:Date.now()-r.started;
+  $('elapsed').textContent=(r.started&&span>=0?duration(span)+(terminal.includes(r.status)?' recorded':' since start')+' · ':'')+
+    (ago<1000?'Updated just now':'Updated '+duration(ago)+' ago');
+}
+function activityPanel(r) {
+  const elapsed=text('','small');
+  elapsed.id='elapsed';
+  const panel=div('panel activity',div('section-head',el('h2','','Activity'),elapsed));
+  const events=r.activity.slice().reverse();
+  if (!events.length) {
+    panel.append(div('hint','No activity history was recorded for this run.'));
+    return panel;
+  }
+  const expanded=expandedActivity===r.id;
+  const list=div('events');
+  const kinds={stage:'Workflow',task:'Task',review:'Review',check:'Check'};
+  for (const e of events.slice(0,expanded?events.length:4)) {
+    const time=new Date(e.at);
+    const stamp=el('time','small',time.toLocaleTimeString());
+    stamp.title=time.toLocaleString();
+    list.append(div('event',stamp,div('event-name',text(kinds[e.kind],'small'),text(e.name,'bold')),badge(e.state)));
+  }
+  panel.append(list);
+  if (events.length>4) panel.append(button(expanded?'Show latest four':'Show '+events.length+' recorded events','copy',()=>{
+    expandedActivity=expanded?'':r.id;
+    panel.replaceWith(activityPanel(r));
+    updateTimes();
+  }));
+  return panel;
+}
 function drawDetail() {
   const r=current?.selected;
   if (!r) {
@@ -254,8 +404,21 @@ function drawDetail() {
     return;
   }
   const previousScroll=$('detail').querySelector('.batch-rows')?.scrollTop || 0;
-  $('detail').replaceChildren(...(r.batch?[batchPanel(r)]:[]),intro(r),assignments(r),verification(r));
+  const active=document.activeElement;
+  const focus=active.matches('.batch-search,.pick')?active.getAttribute('aria-label'):null;
+  const cursor=active.matches('.batch-search')?[active.selectionStart,active.selectionEnd]:null;
+  const scroll=$('detail').querySelector('.events')?.scrollTop || 0;
+  const sections=[...(r.batch?[batchPanel(r)]:[]),intro(r),assignments(r),verification(r)];
+  if (r.activity.length) sections.splice(r.status==='planned'?sections.length:(r.batch?2:1),0,activityPanel(r));
+  $('detail').replaceChildren(...sections);
+  updateTimes();
+  if (expandedActivity===r.id&&$('detail').querySelector('.events')) $('detail').querySelector('.events').scrollTop=scroll;
   if (r.batch) $('detail').querySelector('.batch-rows').scrollTop=previousScroll;
+  if (focus) {
+    const field=Array.from($('detail').querySelectorAll('.batch-search,.pick')).find(i=>i.getAttribute('aria-label')===focus);
+    field?.focus({preventScroll:true});
+    if (field&&cursor) field.setSelectionRange(...cursor);
+  }
 }
 async function verify() {
   const r=current.selected;
@@ -275,9 +438,10 @@ async function verify() {
     drawDetail();
   }
 }
-function syncLabel(offline=false) {
-  $('sync').className=offline?'offline':pause?'paused':'online';
-  $('sync').textContent=offline?'Disconnected':pause?'Paused':'Auto-refresh · 3s';
+let stream=null, live=false, failed=false, lastRefresh=0;
+function syncLabel() {
+  $('sync').className=pause?'paused':failed?'offline':'online';
+  $('sync').textContent=pause?'Paused':failed?'Disconnected':live?'Live':'Auto-refresh · 3s';
 }
 async function refresh() {
   const seq=++sequence;
@@ -291,6 +455,8 @@ async function refresh() {
       if (next.selected?.id!==current?.selected?.id) round=null;
     }
     current=next;
+    failed=false;
+    lastRefresh=Date.now();
     const signature=JSON.stringify(next)+(next.selected&&idle(next.selected));
     if (signature!==previous) {
       previous=signature;
@@ -302,7 +468,8 @@ async function refresh() {
     syncLabel();
   } catch {
     if (seq!==sequence) return;
-    syncLabel(true);
+    failed=true;
+    syncLabel();
     $('connection').textContent='Updates stopped. Showing the last snapshot. Check the dashboard terminal or reopen the dashboard.';
     $('connection').hidden=false;
   }
@@ -310,11 +477,40 @@ async function refresh() {
 $('refresh').onclick=refresh;
 $('follow').onclick=()=>select('');
 $('search').oninput=drawList;
+function watch() {
+  stream?.close();
+  stream=null;
+  live=false;
+  sequence++;
+  if (pause||document.hidden) {syncLabel();return;}
+  refresh();
+  if (!window.EventSource) return;
+  const channel=new EventSource('events');
+  stream=channel;
+  channel.onmessage=()=>{
+    if (stream!==channel) return;
+    live=true;
+    refresh();
+  };
+  channel.onerror=()=>{
+    if (stream!==channel) return;
+    live=false;
+    refresh();
+  };
+}
 $('pause').onclick=()=>{
   pause=!pause;
   $('pause').textContent=pause?'Resume':'Pause';
-  if (pause) {sequence++; syncLabel();} else refresh();
+  watch();
 };
-refresh();
-setInterval(()=>{if (!pause && !document.hidden) refresh();},3000);
-document.addEventListener('visibilitychange',()=>{if (!pause&&!document.hidden) refresh();});
+watch();
+setInterval(()=>{
+  if (pause||document.hidden) return;
+  updateTimes();
+  // Refresh periodically even on a quiet stream, for elapsed warnings and file-only changes.
+  if (Date.now()-lastRefresh>=(live&&!failed?30000:3000)) {
+    lastRefresh=Date.now();
+    refresh();
+  }
+},1000);
+document.addEventListener('visibilitychange',watch);

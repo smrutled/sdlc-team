@@ -67,6 +67,39 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(snapshot(self.root, peers[0]["id"])["selected"]["ticket_id"], "")
         self.assertEqual(snapshot(self.root, peers[0]["id"])["selected"]["batch"]["number"], 1)
 
+    def test_activity_only_shares_display_fields_and_work_in_progress(self):
+        self.board("run", status="implementing", started_at=12000,
+                   tickets={"a": {"title": "Handle zero", "state": "working"}},
+                   activity=[{"at": 12300, "kind": "task", "name": "a", "state": "working", "payload": "private"},
+                             {"at": 12300, "kind": "other", "state": "private"}])
+        data = snapshot(self.root)
+        self.assertNotIn("private", json.dumps(data))
+        run = data["selected"]
+        self.assertEqual(run["current"], "Handle zero")
+        self.assertEqual(run["started"], 12000)
+        self.assertEqual(run["activity"], [{"at": 12300, "kind": "task", "name": "a", "state": "working"}])
+
+    def test_local_event_stream_notifies_changes_without_sending_run_content(self):
+        with Dashboard(self.root) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                connection = http.client.HTTPConnection(server.host, timeout=5)
+                connection.request("GET", server.prefix+"events", headers={"Accept": "text/event-stream"})
+                with connection.getresponse() as response:
+                    self.assertEqual(response.getheader("Content-Type"), "text/event-stream")
+                    for change in ("initial", "created", "updated", "deleted"):
+                        if change == "created":
+                            path = self.board("secret-project")
+                        elif change == "updated":
+                            self.board("secret-project", stamp=101, goal="private data")
+                        elif change == "deleted":
+                            path.unlink()
+                        self.assertEqual(response.readline(), b"data: changed\n")
+                        self.assertEqual(response.readline(), b"\n")
+                connection.close()
+            finally:
+                server.shutdown()
+
     def test_only_project_selected_metadata_and_distinguish_baseline_and_retries(self):
         self.board("run", status="blocked", blocked_during="verifying", error="Could not build",
                    role_models={"feature-dev": "requested"}, tickets={
@@ -123,6 +156,8 @@ class DashboardTests(unittest.TestCase):
             request(route, 404)
         request(prefix+"state", 404, headers={"Host": "example.org"})
         request(prefix+"state", 404, headers={"Sec-Fetch-Site": "cross-site"})
+        request(prefix+"events", 404, headers={"Accept": "text/event-stream", "Sec-Fetch-Site": "cross-site"})
+        request(prefix+"events", 404)
         request(prefix+"state", 501, method="POST")
         key = json.loads(request(prefix+"state"))["selected"]["id"]
         verify = prefix+"evidence/"+key

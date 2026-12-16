@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
 from threading import RLock
+from time import time_ns
 
 from . import protocol, qa
 from .build_map import plan_lines
@@ -88,6 +89,7 @@ class Workflow:
         self.repo = repo
         self.run_dir = run_dir
         self._board_lock = RLock()
+        self._last_states = {}
         self.integration = run_dir / "candidate"
         self.batch = batch
         self.job = job
@@ -132,7 +134,39 @@ class Workflow:
 
     def save(self):
         with self._board_lock:
+            self._record_activity()
             write_json(self.run_dir / "board.json", self.board)
+
+    def _record_activity(self):
+        # Keep short-lived transitions even when several saves happen between dashboard updates.
+        now = time_ns() // 1_000_000
+        board = self.board
+        activity = board.setdefault("activity", [])
+
+        def changed(kind, name, state):
+            key = kind, name
+            if self._last_states.get(key) != state:
+                activity.append({"at": now, "kind": kind, "name": name, "state": state})
+                self._last_states[key] = state
+
+        for name, task in board["tickets"].items():
+            if task["state"] != "todo":
+                changed("task", name, task["state"])
+        rounds = ([(0, board["baseline"])] if "baseline" in board else [])
+        rounds.extend(enumerate(board["attempts"], 1))
+        if active := board.get("in_progress"):
+            rounds.append((active["attempt"], active))
+        for number, record in rounds:
+            prefix = f"Attempt {number}" if number else "Baseline"
+            for check in record["checks"]:
+                changed("check", f"{prefix} · {check['name']}", check["status"])
+            if record.get("current"):
+                changed("check", f"{prefix} · {record['current']}", "interrupted" if record.get("interrupted") else "running")
+            if record.get("verdict"):
+                changed("review", prefix, record["verdict"])
+        changed("stage", "", board["status"])
+        board.setdefault("started_at", now)
+        del activity[:-80]
 
     def checking(self, attempt, commit, results, name):
         self.board["in_progress"] = {"attempt": attempt, "commit": commit, "checks": list(results),

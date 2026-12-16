@@ -161,6 +161,18 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(first["latest_execution"], {"run": row["run"], "status": "ready_for_human_review"})
         self.assertIsNone(second["latest_execution"])
         self.assertTrue(run_report(Path(row["run"]))["evidence_checked"])
+        monitor = snapshot(self.runs)
+        run = monitor["selected"]
+        events = [(entry["kind"], entry["state"]) for entry in run["activity"]]
+        for event in (("stage", "implementing"), ("task", "working"), ("task", "drafted"),
+                      ("check", "running"), ("check", "pass"), ("review", "pass"),
+                      ("stage", "ready_for_human_review")):
+            self.assertIn(event, events)
+        planned = next(r for r in monitor["runs"] if r["status"] == "planned")
+        completed, untouched = snapshot(self.runs, planned["id"])["selected"]["peers"]
+        self.assertEqual(completed["execution"], run["id"])
+        self.assertFalse(completed.get("selectable"))
+        self.assertTrue(untouched["selectable"])
         document.write_text("Updated design")
         self.assertIsNone(self.command("execute", plan.name, code=2))
         self.assertIn("inputs", self.output)

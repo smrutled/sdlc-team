@@ -7,6 +7,8 @@ import secrets
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Event, Lock
+from time import monotonic
 
 from .common import Blocked, read_json
 from .report import check_plan_files, run_report
@@ -92,7 +94,11 @@ def _overview(folder, board, stamp, run_id):
             board["goal"] = _read(folder / "plan.json")["job"]["goal"]
         except BAD_DATA:
             pass
-    return {"id": run_id,
+    active = board.get("in_progress") or {}
+    working = [_text(t.get("title") or name, 120) for name, t in board["tickets"].items()
+               if t.get("state") == "working"]
+    return {"id": run_id, "plan_id": _text(board.get("plan_id")),
+            "current": _text(active.get("current"), 120) or " · ".join(working[:2]),
             "updated": stamp // 1_000_000, "run": folder.name,
             "batch": _batch(folder, board),
             **{key: _text(board.get(key)) for key in
@@ -131,7 +137,13 @@ def _details(folder, board):
                         "commit": _text(t.get("commit"), 12), "reused": t.get("reused_draft") is True,
                         "model": _text(board.get("role_models", {}).get(role, board.get("model"))),
                         "error": _text(t.get("error"), 600)})
-    return {"folder": str(folder), "rounds": rounds, "tickets": tickets,
+    events = [{"at": event["at"], "kind": event["kind"], "name": _text(event.get("name"), 180),
+               "state": _text(event.get("state"), 60)}
+              for event in board.get("activity", [])[-80:] if isinstance(event, dict)
+              and event.get("kind") in ("stage", "task", "check", "review")
+              and type(event.get("at")) is int and 0 < event["at"] < 10**14]
+    return {"folder": str(folder), "rounds": rounds, "tickets": tickets, "activity": events,
+            "started": board.get("started_at") if type(board.get("started_at")) is int else None,
             "branch": _text(board.get("branch")),
             "base": _text(board.get("base"), 12), "candidate": _text(board.get("candidate"), 12),
             "checks": _strings(board.get("planned_checks")), "error": _text(board.get("error"), 900),
@@ -216,6 +228,32 @@ def snapshot(root, selected="", *, recheck=False):
                 skipped += 1
         detail["peers"] = sorted((row for folder, row in siblings.items() if folder.parent == batch_dir),
                                  key=lambda row: row["batch"]["number"])
+        if detail["batch"]["phase"] == "plan" and PLAN_ID.fullmatch(batch_dir.name):
+            # Follow explicit links even when the execution has scrolled out of recent runs.
+            linked = {}
+            for _, folder in sorted(records, reverse=True):
+                if folder.parent in (root, batch_dir) or not folder.name.startswith(folder.parent.name + "-"):
+                    continue
+                try:
+                    board = _read(folder / "board.json")
+                    batch = board.get("batch")
+                    if (board.get("plan_id") == batch_dir.name and isinstance(batch, dict)
+                            and batch.get("phase") == "execute" and type(batch.get("number")) is int):
+                        linked.setdefault(batch["number"], hashlib.sha256(str(folder).encode()).hexdigest()[:24])
+                except BAD_DATA:
+                    continue
+            for folder, peer in siblings.items():
+                if folder.parent != batch_dir:
+                    continue
+                peer["execution"] = linked.get(peer["batch"]["number"])
+                if peer["status"] == "planned" and not peer["execution"]:
+                    try:
+                        preview = _plan_preview(root, folder, _read(folder / "board.json"))
+                        if preview and preview["id"]:
+                            peer["selectable"] = True
+                            detail["approval_id"] = preview["id"]
+                    except BAD_DATA:
+                        continue
     return {"runs": rows, "selected": detail, "skipped": skipped}
 
 
@@ -235,6 +273,27 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def events(self):
+        # Notify only. The existing state endpoint still applies all field and selection checks.
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        previous = None
+        heartbeat = 0
+        try:
+            while not self.server.closed.is_set():
+                version = self.server.revision()
+                if version != previous or monotonic() >= heartbeat:
+                    self.wfile.write(b"data: changed\n\n" if version != previous else b": live\n\n")
+                    self.wfile.flush()
+                    previous = version
+                    heartbeat = monotonic() + 10
+                self.server.closed.wait(0.75)
+        except OSError:
+            return  # Tab closed or watch directory temporarily unavailable.
+
     def do_GET(self):
         if (self.headers.get("Host") != self.server.host or not self.path.startswith(self.server.prefix)
                 or self.headers.get("Sec-Fetch-Site") == "cross-site"):
@@ -242,6 +301,8 @@ class Handler(BaseHTTPRequestHandler):
         route = self.path[len(self.server.prefix):]
         if route in MIME:
             return self.respond(200, MIME[route], self.server.assets[route])
+        if route == "events" and self.headers.get("Accept") == "text/event-stream":
+            return self.events()
         if re.fullmatch(r"state|(?:state|evidence)/[0-9a-f]{24}", route):
             try:
                 data = snapshot(self.server.root, route.partition("/")[2], recheck=route.startswith("evidence/"))
@@ -255,11 +316,37 @@ class Handler(BaseHTTPRequestHandler):
 class Dashboard(ThreadingHTTPServer):
     def __init__(self, root, port=0):
         self.root = root.resolve()
+        self.closed = Event()
+        self._lock = Lock()
+        self._next_scan = 0
+        self._revision = None
         self.assets = {name: (ASSETS / (name or "index.html")).read_bytes() for name in MIME}
         super().__init__(("127.0.0.1", port), Handler)
         self.host = f"127.0.0.1:{self.server_port}"
         self.prefix = f"/{secrets.token_urlsafe(24)}/"
         self.url = "http://" + self.host + self.prefix
+
+    def revision(self):
+        # Coalesce filesystem scans across tabs. Skip reading JSON until a board changes.
+        with self._lock:
+            if monotonic() >= self._next_scan:
+                stamps = {}
+                for folder in _folders(self.root):
+                    try:
+                        state = (folder / "board.json").stat()
+                        stamps[folder] = (state.st_mtime_ns, state.st_size, state.st_ino)
+                    except FileNotFoundError:
+                        continue
+                inputs = self.root / ".inputs"
+                if inputs.is_dir():
+                    stamps[inputs] = inputs.stat().st_mtime_ns
+                self._revision = stamps
+                self._next_scan = monotonic() + 0.5
+            return self._revision
+
+    def server_close(self):
+        self.closed.set()
+        super().server_close()
 
 
 def serve(root, port, open_browser):

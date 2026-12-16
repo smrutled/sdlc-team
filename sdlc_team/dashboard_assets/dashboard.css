@@ -46,7 +46,7 @@ h2{font-size:16px;font-weight:650;letter-spacing:-.28px}
 #follow[aria-pressed=true]{background:var(--soft)}
 #follow[aria-pressed=true]:before{content:"✓";margin-right:4px}
 .copy:hover,#follow:hover{background:#e7efff}
-input{width:100%;margin-top:14px;border:1px solid #d9e0ea;border-radius:7px;padding:9px 11px;background:#fafbfd;font-size:13px}
+#search{width:100%;margin-top:14px;border:1px solid #d9e0ea;border-radius:7px;padding:9px 11px;background:#fafbfd;font-size:13px}
 input::placeholder{color:#66748b}
 nav{overflow:auto;padding:8px;scrollbar-width:thin}
 .run{display:block;width:100%;padding:13px;border:1px solid transparent;text-align:left;border-radius:9px;font-weight:400}
@@ -91,8 +91,31 @@ code{font:12px/1.4 "Cascadia Mono",Consolas,monospace}
 .primary:hover{background:#2047a9}
 .section-head{padding:16px 22px}
 .batch-panel .section-head{flex-wrap:wrap}
-.batch-rows{max-height:285px;overflow:auto;scrollbar-width:thin}
-.batch-select{display:block;text-align:left;border:0;border-top:1px solid #e9edf4;border-radius:0;width:100%;padding:12px 22px;font-weight:400}
+.batch-search{width:calc(100% - 44px);margin:0 22px 12px;border:1px solid var(--line);border-radius:7px;padding:8px 11px;background:#fafbfd;font-size:13px}
+.filters,.filter,.batch-line,.event-name{display:flex;align-items:center}
+.filters{padding:0 22px 14px;flex-wrap:wrap;gap:6px}
+.filter{padding:6px 9px;gap:7px;border-radius:20px;font-size:12px;color:#45546d}
+.filter-count{font-variant-numeric:tabular-nums;color:#52637b}
+.filter[aria-pressed=true]{background:#263e72;border-color:#263e72;color:white}
+.filter[aria-pressed=true] .filter-count{color:#cee2ff}
+.batch-rows,.events{max-height:310px;overflow:auto;scrollbar-width:thin}
+.batch-line{border-top:1px solid #e9edf4}
+.batch-line>.copy{margin-right:12px}
+.pick{margin:0 0 0 17px;width:17px;height:17px;cursor:pointer;accent-color:var(--blue);flex:none}
+.batch-select{display:block;text-align:left;border:0;border-radius:0;min-width:0;flex:1;padding:12px 22px;font-weight:400}
+.pick+.batch-select{margin-left:12px;padding-left:12px}
+.batch-select:focus-visible,.run:focus-visible{outline-offset:-3px}
+.issue-name{min-width:0}
+.issue-name>div+div{margin-top:5px}
+.shared,.now-working{font-size:12px;color:#925009}
+.now-working{color:var(--blue)}
+.selection:not(:empty){padding:11px 20px;background:#f7f9fd;border-top:1px solid var(--line);font-size:13px}
+.selection .meta{margin-top:5px}
+.event{display:grid;align-items:center;gap:14px;grid-template-columns:95px 1fr auto;padding:9px 22px;border-top:1px solid #edf0f5}
+.event-name{gap:10px;flex-wrap:wrap;font-size:13px;min-width:0}
+.event time{font-variant-numeric:tabular-nums}
+.activity>.copy{margin:6px 16px 10px}
+.activity .section-head{flex-wrap:wrap}
 .batch-select[aria-current=true]{background:#eff4ff;box-shadow:inset 3px 0 var(--blue)}
 .batch-item{display:grid;grid-template-columns:88px minmax(0,1fr) auto;gap:12px;align-items:center;line-height:1.5}
 .item-num{color:var(--blue)}
@@ -133,7 +156,7 @@ footer{text-align:center;padding:2px 20px 24px}
   .run+.run{margin:0 0 0 5px}
   #listInfo{display:none}
   .sidebar-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px}
-  input{max-width:45%;margin-top:0}
+  #search{max-width:45%;margin-top:0}
   .intro,.section-head,.assignment,.tabs,.summary,.check{padding-inline:15px}
   .brand span{display:none}
   header{padding:12px 15px}
@@ -146,7 +169,14 @@ footer{text-align:center;padding:2px 20px 24px}
   .controls{gap:6px}
   #sync{font-size:11px}
   .note.line,.sidebar-head{display:block}
-  input{max-width:100%;margin-top:7px}
+  #search{max-width:100%;margin-top:7px}
+  .event{grid-template-columns:1fr auto;padding:9px 15px;gap:5px}
+  .event-name{grid-row:2;grid-column:1/-1}
+  .filters{padding-inline:12px}
+  .batch-search{margin-inline:12px;width:calc(100% - 24px)}
+  .pick{margin-left:10px}
+  .pick+.batch-select{padding-left:8px;margin-left:6px}
+  .batch-line>.copy{margin-right:4px}
   .note button{margin-top:9px}
   .step{font-size:10px;min-width:0;text-align:center}
   .step:nth-child(2){flex:1.5}

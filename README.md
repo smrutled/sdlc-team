@@ -65,9 +65,11 @@ The dashboard flags shared files. Teams can keep working on separate branches. A
 
 Double-click **[SDLC Dashboard.cmd](SDLC%20Dashboard.cmd)** on Windows, or run `python3 -m sdlc_team dashboard` from the clone on macOS or Linux. You can also ask Copilot **“Open the SDLC dashboard.”** Leave the dashboard terminal open while you work.
 
-The page opens in your browser and refreshes every three seconds while visible. You can open it before starting a run. **Follow latest** shows the most recently updated run. Click a run to stay with it. **Pause** freezes the display while the team keeps working.
+The page opens in your browser. **Live** means the local server is watching for changes. If streaming is unavailable, the page checks every three seconds. **Follow latest** follows the most recently updated run. Click a run to stay with it. **Pause** freezes the display while the team keeps working.
 
-Select a saved plan and click **Copy review request**. Paste the message into Copilot Chat to see the details. When you're ready, use **Copy approval for item 2** for that item, or name several items together in chat. Copying a message starts no work. All tickets in a grouped item share the same approval.
+Select a saved plan and click **Copy review request**. Paste the message into Copilot Chat to see the details. For several plans, tick the items you want and choose **Copy approval for selection** after review. Check the item numbers and send the message in chat. Copying starts no work. All tickets in a grouped item share one approval.
+
+Click **Active**, **Blocked** or **Shared files** to narrow a batch. Larger batches also have a search box for tickets, teams and shared files. **View run** takes you from a planned item to its latest linked execution. Expand **Activity** to see when the team picked up work, started checks, received feedback or stopped.
 
 Check **Assignments** to see who's working or blocked. In **Verification**, compare the baseline with each attempt and copy the path to a failing log. **Handoff recorded** means the runner saved a result. Click **Recheck evidence** to validate the saved files before human review. This does not rerun tests.
 
