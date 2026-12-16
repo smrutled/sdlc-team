@@ -6,6 +6,41 @@ For chat setup, start with [the quick start](../README.md). Run commands in this
 
 `python -m sdlc_team doctor` checks local prerequisites. Add `--repo <folder>` to inspect a specific project's tracked filenames and test profile. `python -m sdlc_team setup` offers a no-change exit, a saved project or advanced options. `python -m sdlc_team setup --advanced` opens model and integration settings directly. See [project setup](rollout.md) for optional per-user storage. Pass `--settings <saved-file>` to a `run` invocation to use saved options. A changed or substituted pinned test profile requires a fresh review in setup. A saved test profile applies only to its saved project checkout. Output, review, and approval rules are the same with or without a settings file.
 
+## Parallel teams
+
+Use a clean checkout and the same approved project profile for the whole batch. A batch plans by default. From the toolkit folder, for example,
+
+```powershell
+.\tools\run-python.cmd -m sdlc_team run --settings .sdlc-settings.local.json --ticket .sdlc-runs\a.md --ticket .sdlc-runs\b.json --teams 2 --plan-only
+```
+
+For a longer list, replace the ticket options with `--batch .sdlc-runs\issues.json`. Each top-level entry is one item. This example gives three issues to two teams. The last two issues share a branch.
+
+```json
+[
+  {"ticket_id":"101", "title":"Restore the summary", "acceptance":["The summary lists every active project."]},
+  [
+    {"ticket_id":"102", "title":"Sort names", "acceptance":["Sort the detail list alphabetically."]},
+    {"ticket_id":"103", "title":"Handle ties", "acceptance":["Keep the original order for equal names."]}
+  ]
+]
+```
+
+Add `ticket_source` to distinguish repeated IDs across trackers or projects. Ticket fields cannot set commands or write paths. A shared `--job` may supply approved checks, focus and scope. Keep identity, goals and criteria in the tickets. Each item can have up to 24 acceptance criteria across all its members. Intake rejects invalid inputs and duplicate identities before dispatch.
+
+1. Open the printed batch directory. Review `batch.md` and the linked child plans, including planned checks and any shared files. Planning reads the same committed revision for every item without creating working copies.
+2. After approval, repeat the command with the same files and order, replacing `--plan-only` with `--use-plan <plan-directory>/batch.json`. Use `--only 1 3` for a subset of approved item numbers. If any planner blocked, explicitly select the successful items. Changed inputs or a new base require fresh plans.
+3. Each execution creates a new batch folder. A private clone there holds Git objects and registrations for the candidate worktrees. Keep the folder intact for evidence checks. The original project has no new branches or worktree registrations. Verification uses fresh checkouts and separate build directories. Allow disk space for each candidate and verification attempt.
+4. Use `python -m sdlc_team batch-status <execution-directory>` for all teams. Inspect each child with `report <run-directory>`. A blocked team leaves its peers running. Exit code 2 flags a blocked batch or item. To retry selected items against the same base, use the original batch plan and `--only` for a fresh execution.
+
+`--teams` limits concurrent items (default 2). `--workers` limits parallel developers within each item (default 2). `--builds` limits concurrent verification jobs across this batch (default 1). Both team and build limits accept 1–16. A team slot takes the next queued item when free. Keep builds serial for profiles that use shared external output paths. Independent branches may change the same file. The shared-file notice compares planned read and write paths and does not predict merge conflicts. No automatic PR, merge or combined test occurs.
+
+### Using a personal report reader
+
+Call the existing skill in interactive Copilot chat first, especially when it needs file access or a script. Use the same Windows account and Copilot home where it is installed. Check `/skills` in that session. The launcher and workers inherit the user's skill directories. Workers can load skill instructions while direct file reads, writes, shell and URL tools remain denied. A worker's model record lists successful skill calls reported by the CLI. This alone cannot establish a scan result.
+
+The chat agent can transform output into the array above or pass a JSON object with one `issues` or `findings` array to `--batch`. In the findings format, use `finding_id` for the issue ID. Optional `rule`, `severity`, `location`, `path`, `line` and `evidence` are plain text, with integers also allowed for line numbers. Include a title and agreed acceptance criteria for every finding. Group related entries with nested arrays. Keep raw reports private. Use an approved rescan before claiming that a scanner finding has cleared.
+
 ## Local dashboard
 
 Run `python -m sdlc_team dashboard` in a second terminal. It watches `.sdlc-runs` under the working directory or under `SDLC_TEAM_DATA` when set. For a custom run location, pass the same `--runs <folder>` as the runner. Use the parent folder containing runs or groups of runs. Older runs may lack assignment details or live check updates.

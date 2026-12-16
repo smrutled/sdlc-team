@@ -2,6 +2,7 @@
 const $ = id => document.getElementById(id);
 const labels = {
   starting:'Starting', planning:'Planning', designing_tests:'Designing tests', planned:'Plan only',
+  waiting_for_build:'Waiting for build',
   checking_baseline:'Checking baseline', implementing:'Implementing', verifying:'Verifying',
   testing_mutations:'Testing mutations', reviewing:'In review', repairing:'Repairing', blocked:'Blocked',
   ready_for_human_review:'Handoff recorded', todo:'To do', queued:'Queued', working:'Working',
@@ -18,7 +19,7 @@ const warn = ['expected_failure','planned','inconclusive'];
 const terminal = ['ready_for_human_review','blocked','planned'];
 const steps = ['Planning','Implementation','Verification','Review','Handoff'];
 const stage = {starting:0,planning:0,designing_tests:0,planned:0,checking_baseline:1,implementing:1,
-  verifying:2,testing_mutations:2,repairing:1,reviewing:3,ready_for_human_review:4};
+  verifying:2,waiting_for_build:2,testing_mutations:2,repairing:1,reviewing:3,ready_for_human_review:4};
 const tone = state => good.includes(state) ? 'good' : bad.includes(state) ? 'bad' :
   warn.includes(state) ? 'warn' : quiet.includes(state) ? 'quiet' : 'active';
 const label = state => Object.hasOwn(labels,state) ? labels[state] : 'Unknown';
@@ -47,17 +48,20 @@ function title(run) {
   return run.goal || run.ticket_id || run.project || run.run;
 }
 function idle(run) {
-  return !terminal.includes(run.status) && Date.now()-run.updated > 300000;
+  return !terminal.includes(run.status) && run.status!=='queued' && Date.now()-run.updated > 300000;
+}
+function issueText(run) {
+  return (run.batch?.issues||[]).flatMap(i=>[i.ticket_id,i.ticket_source,i.title]).join(' ');
 }
 function drawList() {
   if (!current) return;
   const search = $('search').value.toLowerCase().trim();
-  const filtered = current.runs.filter(r => [r.ticket_id,r.ticket_source,r.project,r.group,r.goal,r.run,r.status,label(r.status)]
+  const filtered = current.runs.filter(r => [issueText(r),r.ticket_id,r.ticket_source,r.project,r.group,r.goal,r.run,r.status,label(r.status)]
     .join(' ').toLowerCase().includes(search));
   const items = filtered.map(r => {
     const b = button(div('item-wrap',
-      div('line',text(r.ticket_id || r.project || r.group || 'Local run','list-id'),text(clock(r.updated),'stamp')),
-      div('run-title',title(r)),div('line',badge(r.status),text(idle(r)?'Quiet':r.sample?'Sample':r.project,'small'))),
+      div('line',text(r.ticket_id || (r.batch?'Item '+r.batch.number:r.project||r.group||'Local run'),'list-id'),text(clock(r.updated),'stamp')),
+      div('run-title',title(r)),div('line',badge(r.status),text(idle(r)?'Quiet':r.sample?'Sample':r.batch?.team?'Team '+r.batch.team:r.project,'small'))),
       'run',()=>select(r.id));
     b.setAttribute('aria-current',String(r.id===current.selected?.id));
     b.title = [r.ticket_source,r.project,r.run].filter(Boolean).join(' · ');
@@ -97,15 +101,39 @@ function timeline(r) {
   });
   return route;
 }
+function batchPanel(r) {
+  const count=r.peers.reduce((sum,p)=>sum+p.batch.issues.length,0);
+  const blocked=r.peers.filter(p=>p.status==='blocked').length;
+  const stageName=r.batch.phase==='plan'?'Batch planning':'Batch execution';
+  const panel=div('panel batch-panel',div('section-head',el('h2','',stageName),
+    text(count+' issues · '+r.peers.length+' items · '+blocked+' blocked',blocked?'failure':'small')));
+  const rows=div('batch-rows');
+  for (const peer of r.peers) {
+    const b=peer.batch;
+    for (const issue of b.issues) {
+      const identity=[issue.ticket_source,issue.ticket_id].filter(Boolean).join(' / ');
+      const details=div('issue-name',identity?div('small',identity):null,div('bold',issue.title));
+      const buttonRow=button(div('batch-item',
+        div('item-num',text('Item '+b.number,'bold'),div('small',b.team?'Team '+b.team:'Unassigned')),
+        details,badge(peer.status)),'batch-select',()=>select(peer.id));
+      buttonRow.setAttribute('aria-current',String(peer.id===r.id));
+      rows.append(buttonRow);
+    }
+  }
+  panel.append(rows);
+  return panel;
+}
 function intro(r) {
   const state = evidence?.verified===false?'invalid':evidence?.verified?'checked':r.status;
   const card=div('panel intro',
-    div('line',div('eyebrow',[r.sample?'Practice run':r.project||r.group,r.ticket_source,r.ticket_id].filter(Boolean).join(' / ')||'Local run'),badge(state)),
+    div('line',div('eyebrow',[r.sample?'Practice run':r.project||r.group,r.batch?'Item '+r.batch.number:'',r.ticket_source,r.ticket_id].filter(Boolean).join(' / ')||'Local run'),badge(state)),
     el('h1','',title(r)),
     div('meta',text('Updated '+clock(r.updated)),r.model?text('Requested model · '+r.model):null,
       r.candidate?code(r.candidate):r.base?code('Base '+r.base):null),
     timeline(r),
     div('line path',code(r.run),copyButton(r.folder,'Copy run path')));
+  if (r.batch?.phase==='execute') card.append(div('meta',code(r.branch),text('Independent branch · Combined changes untested')));
+  if (r.batch?.overlaps.length) card.append(div('note warn','Shared files in the plans · '+r.batch.overlaps.join(', ')+'. Check for conflicts during PR review.'));
   if (r.status==='planned') card.append(div('note warn','No implementation or tests ran in this entry. Review plan.md in Copilot before approving. Execution appears as a separate run.'));
   if (idle(r)) card.append(div('note warn','No board update for over five minutes. The runner may still be busy or may have stopped.'));
   if (r.status==='blocked'||r.error||r.questions.length) {
@@ -205,7 +233,9 @@ function drawDetail() {
       div('hint',pinned?'Choose another run or follow the latest update.':'Ask Copilot to plan a change. New runs appear here automatically.')));
     return;
   }
-  $('detail').replaceChildren(intro(r),assignments(r),verification(r));
+  const previousScroll=$('detail').querySelector('.batch-rows')?.scrollTop || 0;
+  $('detail').replaceChildren(...(r.batch?[batchPanel(r)]:[]),intro(r),assignments(r),verification(r));
+  if (r.batch) $('detail').querySelector('.batch-rows').scrollTop=previousScroll;
 }
 async function verify() {
   const r=current.selected;

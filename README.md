@@ -27,6 +27,22 @@ This sample uses a disposable project. Building it needs Visual Studio C++ tools
 
 Check the proposed files and tests. Say **Run this plan** to proceed, or describe what you want changed. When it finishes, ask **What passed, what failed, and what still needs a person to check?**
 
+## Give several issues to separate teams
+
+Paste a list of issues into Copilot Chat or attach the tickets. For example,
+
+> Plan issues 101 through 108 from my tracker for my saved project. Use four teams. Give each issue its own branch even if several teams touch the same file. Show me all plans before starting.
+
+You can use an existing personal skill in the same chat.
+
+> Use my report reader on this file. Give SDLC Team one item per finding. Group findings only when one fix covers them. Show me the proposed groups and checks before running anything.
+
+Each item gets its own team, Git worktree, branch, checks and review. A group shares one branch and retains each member's ID. Once you've reviewed the plans, say **Run all these plans** or **Run only items 1 and 3**. By default two teams can work concurrently and one build runs at a time. Ask for more teams or builds when your machine has capacity.
+
+The dashboard flags shared files. Teams can keep working on separate branches. Ask Copilot to open a PR for each verified item when you're ready. Leave merge conflicts for human review in your Git host. Each result covers its own commit. Check the combined code after other PRs land.
+
+[Batch commands and report-reader input](docs/runner.md#parallel-teams)
+
 ## Watch progress live
 
 Double-click **[SDLC Dashboard.cmd](SDLC%20Dashboard.cmd)** on Windows, or run `python3 -m sdlc_team dashboard` from the clone on macOS or Linux. You can also ask Copilot **“Open the SDLC dashboard.”** Leave the dashboard terminal open while you work.

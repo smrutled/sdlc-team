@@ -148,7 +148,8 @@ class OnboardingTests(unittest.TestCase):
         self.assertNotEqual(read_settings(self.settings)["project_profile_sha256"], saved["project_profile_sha256"])
 
     def test_start_chat_uses_subscription_and_preserves_approval_prompts(self):
-        with (patch.dict(os.environ, {"COPILOT_ALLOW_ALL": "true", "COPILOT_PROVIDER": "other"}),
+        with (patch.dict(os.environ, {"COPILOT_ALLOW_ALL": "true", "COPILOT_PROVIDER": "other",
+                                     "COPILOT_SKILLS_DIRS": "approved-skills"}),
               patch("sdlc_team.setup_wizard.find_copilot", return_value="copilot.exe"),
               patch("sdlc_team.setup_wizard.subprocess.run") as run):
             run.return_value.returncode = 0
@@ -159,6 +160,7 @@ class OnboardingTests(unittest.TestCase):
             self.assertIn("--sync-session=off", args)
             self.assertEqual(env["COPILOT_ALLOW_ALL"], "false")
             self.assertNotIn("COPILOT_PROVIDER", env)
+            self.assertEqual(env["COPILOT_SKILLS_DIRS"], "approved-skills")
             self.assertEqual(env["SDLC_TEAM_SETTINGS"], str(self.settings))
             self.assertEqual(os.environ["COPILOT_ALLOW_ALL"], "true")
 

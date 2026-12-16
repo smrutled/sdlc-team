@@ -24,6 +24,7 @@ LEADING_THINK_BLOCK = re.compile(r"\A(?:\s*<think>.*?</think>)+", re.IGNORECASE 
 class Completion:
     text: str
     model: str | None
+    skills: tuple[str, ...] = ()
 
 
 class TruncatedReply(Blocked):
@@ -229,7 +230,7 @@ def copilot_subscription_env(directory):
     write_json(config, {"providers": [], "models": []})
     env = {key: value for key, value in os.environ.items()
            if not key.startswith("COPILOT_PROVIDER") and key not in {
-               "COPILOT_MODEL", "COPILOT_OFFLINE", "COPILOT_SKILLS_DIRS",
+               "COPILOT_MODEL", "COPILOT_OFFLINE",
                "COPILOT_CUSTOM_INSTRUCTIONS_DIRS", "COPILOT_PLAN_THEN_AUTOPILOT",
            }}
     env.update(COPILOT_PROVIDERS_CONFIG=str(config), COPILOT_ALLOW_ALL="false",
@@ -318,7 +319,21 @@ def copilot_events(output):
 def copilot_completion(output, requested):
     answer = None
     completed_model = None
+    pending = {}
+    skills = []
     for event_type, data in copilot_events(output):
+        # Discovery alone does not show use. Record only completed skill calls, never their contents.
+        call = data.get("toolCallId")
+        if isinstance(call, str) and call:
+            if event_type == "tool.execution_start" and data.get("toolName") == "skill":
+                arguments = data.get("arguments")
+                name = arguments.get("skill") if isinstance(arguments, dict) else None
+                if isinstance(name, str) and re.fullmatch(r"[\w.:-]{1,200}", name):
+                    pending[call] = name
+            elif event_type == "tool.execution_complete":
+                name = pending.pop(call, None)
+                if name and data.get("success") is True and name not in skills:
+                    skills.append(name)
         if event_type == "session.error":
             detail = str(data.get("message", "Unknown session error"))[-1800:]
             raise Blocked(f"Copilot CLI session failed. {detail}")
@@ -338,7 +353,7 @@ def copilot_completion(output, requested):
         raise Blocked(f"Copilot requested {requested!r}, but reported {reported!r}. Check model access with /model")
     if requested != "auto" and answer.get("model") and answer["model"] != requested:
         raise Blocked(f"Copilot requested {requested!r}, but the final answer reported {answer['model']!r}")
-    return Completion(answer["content"], reported if isinstance(reported, str) else None)
+    return Completion(answer["content"], reported if isinstance(reported, str) else None, tuple(skills))
 
 
 class CopilotModel:
@@ -359,7 +374,8 @@ class CopilotModel:
         self.timeout = args.model_timeout
         self.command = [str(Path(executable).resolve()), "--silent", "--output-format=json", "--no-color", "--no-auto-update",
                         "--no-ask-user", "--no-custom-instructions", "--disable-builtin-mcps",
-                        "--disable-mcp-server=computer-use", "--available-tools=glob", "--deny-tool=read",
+                        "--disable-mcp-server=computer-use", "--available-tools=glob", "--available-tools=skill",
+                        "--deny-tool=read",
                         "--deny-tool=write", "--deny-tool=shell", "--deny-tool=url", "--deny-tool=memory",
                         "--sync-session=off"]
 

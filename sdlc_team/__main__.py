@@ -22,9 +22,14 @@ def parse_args():
     run.add_argument("--settings", type=Path, help="Local defaults saved by the setup wizard")
     run.add_argument("--job", type=Path, help="JSON goal and acceptance criteria. Optional if the ticket includes criteria")
     issue = run.add_mutually_exclusive_group()
-    issue.add_argument("--ticket", type=Path, help="Ticket file (.json, .md or .markdown), with or without an ID")
-    issue.add_argument("--ticket-json", type=Path, help="Saved ticket or equivalent MCP result")
-    issue.add_argument("--ticket-md", type=Path, help="Local Markdown ticket with acceptance criteria")
+    issue.add_argument("--ticket", type=Path, action="append", help="Ticket file (.json, .md or .markdown). Repeat for a batch")
+    issue.add_argument("--ticket-json", type=Path, action="append", help="Saved ticket or equivalent MCP result")
+    issue.add_argument("--ticket-md", type=Path, action="append", help="Local Markdown ticket with acceptance criteria")
+    issue.add_argument("--batch", type=Path, action="append",
+                       help="JSON list of issues or findings. Nest related tickets in an array to share a branch")
+    run.add_argument("--teams", type=int, help="Concurrent teams per batch (1–16, default 2)")
+    run.add_argument("--builds", type=int, help="Concurrent verification jobs per batch (1–16, default 1)")
+    run.add_argument("--only", type=int, nargs="+", help="Execute only these approved batch item numbers with --use-plan")
     issue.add_argument("--sample", type=str.upper, choices=SAMPLES,
                        help="Plan a disposable sample. Only --use-plan or --resume can start its implementation")
     run.add_argument("--project-profile", type=Path, help="Reusable approved project checks and file scope")
@@ -69,6 +74,8 @@ def parse_args():
     chat.add_argument("--settings", type=Path, help="Saved executable path for Copilot CLI")
     status = commands.add_parser("status", help="Print a run's board as JSON")
     status.add_argument("run_dir", type=Path)
+    batch_status = commands.add_parser("batch-status", help="List all issues and teams in one local batch")
+    batch_status.add_argument("directory", type=Path)
     recent = commands.add_parser("recent", help="Find recent local runs, optionally by ticket")
     recent.add_argument("--runs", type=Path)
     recent.add_argument("--ticket-id", "--issue", dest="issue")
@@ -136,6 +143,11 @@ def main():
             from .setup_wizard import start_chat
 
             return start_chat(args.settings or default_settings())
+        if args.command == "batch-status":
+            from .batch import batch_status
+
+            print(json.dumps(batch_status(args.directory.resolve()), indent=2))
+            return 0
         if args.command == "status":
             print(json.dumps(read_json(args.run_dir / "board.json"), indent=2, ensure_ascii=True))
             return 0
@@ -154,9 +166,23 @@ def main():
 
             mcp_command(args)
             return 0
+        if args.batch:
+            if len(args.batch) != 1:
+                raise Blocked("Supply one --batch file containing all issues")
+            args.batch = args.batch[0]
+        tickets = args.ticket or args.ticket_json or args.ticket_md or []
+        batch = bool(args.batch or len(tickets) > 1)
+        if not batch and any(value is not None for value in (args.teams, args.builds, args.only)):
+            raise Blocked("Use batch options with --batch or repeated --ticket inputs")
+        if batch and args.resume:
+            raise Blocked("Retry batch items with the original --use-plan batch.json and --only item numbers")
+        if not batch and tickets:
+            args.ticket = args.ticket[0] if args.ticket else None
+            args.ticket_json = args.ticket_json[0] if args.ticket_json else None
+            args.ticket_md = args.ticket_md[0] if args.ticket_md else None
         if args.sample:
             prepare_sample(args)
-        if args.ticket:
+        if args.ticket and not batch:
             suffix = args.ticket.suffix.casefold()
             if suffix == ".json":
                 args.ticket_json = args.ticket
@@ -174,16 +200,20 @@ def main():
             raise Blocked("Endpoint and output-token budget are local-provider options")
         if args.max_output_tokens is not None and not 256 <= args.max_output_tokens <= 65536:
             raise Blocked("The local output-token budget must be between 256 and 65536")
-        if not args.job and not args.ticket_md and not args.ticket_json:
+        if not batch and not args.job and not args.ticket_md and not args.ticket_json:
             raise Blocked("Provide a job JSON file or a ticket")
-        job = load_job(args.job, args.ticket_json, ticket_markdown=args.ticket_md, project_profile=args.project_profile,
-                       attachments=args.document, profile_hash=args.profile_hash)
         repo = args.repo if explicit_repo else project_root(args.repo)
         root = (args.runs or default_runs()).resolve()
         if root.is_relative_to(repo):
             raise Blocked("Place --runs outside the target repository")
         run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
         run_dir = root / run_id
+        if batch:
+            from .batch import run_batch
+
+            return run_batch(args, repo, run_dir, tickets, CopilotModel, LocalModel)
+        job = load_job(args.job, args.ticket_json, ticket_markdown=args.ticket_md, project_profile=args.project_profile,
+                       attachments=args.document, profile_hash=args.profile_hash)
         run_dir.mkdir(parents=True)
         print(f"Run directory: {run_dir}", flush=True)
         workflow = Workflow(repo, run_dir, job, args.workers, args.repairs, args.provider, args.model or "auto",

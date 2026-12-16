@@ -54,6 +54,19 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(data["selected"]["rounds"], [])
         self.assertEqual(len(data["runs"]), 1)
 
+    def test_batch_dashboard_includes_queued_items_beyond_recent_cutoff(self):
+        for n in range(1, 38):
+            self.board(f"batch/run{n}", stamp=500+n, status="queued",
+                       issues=[{"title": f"Task {n}", "ticket_id": str(n), "description": "private"}],
+                       batch={"id": "batch", "phase": "execute", "team": None, "number": n, "overlaps": []})
+        data = snapshot(self.root)
+        self.assertEqual(len(data["runs"]), 30)
+        peers = data["selected"]["peers"]
+        self.assertEqual([p["batch"]["number"] for p in peers], list(range(1, 38)))
+        self.assertNotIn("private", json.dumps(peers))
+        self.assertEqual(snapshot(self.root, peers[0]["id"])["selected"]["ticket_id"], "")
+        self.assertEqual(snapshot(self.root, peers[0]["id"])["selected"]["batch"]["number"], 1)
+
     def test_only_project_selected_metadata_and_distinguish_baseline_and_retries(self):
         self.board("run", status="blocked", blocked_during="verifying", error="Could not build",
                    role_models={"feature-dev": "requested"}, tickets={

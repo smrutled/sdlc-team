@@ -197,7 +197,8 @@ def profile_fingerprint(profile):
     return sha256(json.dumps(profile, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def load_job(config_path, ticket_path=None, *, ticket_markdown=None, project_profile=None, attachments=(), profile_hash=None):
+def load_job(config_path, ticket_path=None, *, ticket_markdown=None, project_profile=None, attachments=(), profile_hash=None,
+             batch_tickets=None):
     job = read_json(config_path) if config_path else {}
     fields(job, (), JOB_FIELDS)
     profile = read_project_profile(project_profile) if project_profile else {}
@@ -233,6 +234,27 @@ def load_job(config_path, ticket_path=None, *, ticket_markdown=None, project_pro
     for field in ("ticket_id", "ticket_source"):
         if field in job:
             job[field] = ticket_id(job[field])
+    if batch_tickets:
+        if {"ticket_id", "ticket_source", "goal", "acceptance"} & job.keys():
+            raise Blocked("Put each issue's identity, goal and acceptance criteria in its batch ticket")
+        issues = []
+        criteria = []
+        for ticket, required in batch_tickets:
+            if not required:
+                raise Blocked(f"Missing acceptance criteria for {ticket['title']}")
+            ref = ticket.get("ticket_id", ticket["title"])
+            label = " / ".join(filter(None, (ticket.get("ticket_source"), ref)))
+            issues.append({k: v for k, v in ticket.items() if k != "description"})
+            criteria.extend(f"[{label}] {c}" if len(batch_tickets) > 1 else c for c in required)
+        job["issues"] = issues
+        job["acceptance"] = criteria
+        if len(issues) == 1:
+            job["ticket"] = batch_tickets[0][0]
+            job.update({k: issues[0][k] for k in ("ticket_id", "ticket_source") if k in issues[0]})
+            job["goal"] = issues[0]["title"]
+        else:
+            job["goal"] = " + ".join(issue["title"] for issue in issues)
+            job["tickets"] = [ticket for ticket, _ in batch_tickets]
     if ticket_path and ticket_markdown:
         raise Blocked("Supply only one ticket file")
     if ticket_path or ticket_markdown:

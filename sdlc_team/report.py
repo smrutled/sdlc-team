@@ -39,7 +39,14 @@ def recent_runs(root, issue=None, source=None):
     # Only inspect run directories and one level of named run groups.
     files = [*root.glob("*/board.json"), *root.glob("*/*/board.json")]
     rows = []
-    for path in sorted(files, key=lambda p: p.parent.name, reverse=True):
+    # A plan and its execution may start in the same second with unrelated random IDs.
+    dated = []
+    for path in files:
+        try:
+            dated.append((path.stat().st_mtime_ns, path))
+        except OSError:
+            continue
+    for _, path in sorted(dated, reverse=True):
         try:
             board = read_json(path)
         except Blocked:
@@ -47,11 +54,15 @@ def recent_runs(root, issue=None, source=None):
         if not isinstance(board, dict) or not {"status", "branch", "tickets"} <= board.keys():
             continue
         identifier = board.get("ticket_id")
-        if source and board.get("ticket_source") != source:
-            continue
-        if issue and (not isinstance(identifier, str) or identifier.casefold() != issue.casefold()):
+        identities = board.get("issues") or [board]
+        if not isinstance(identities, list) or not any(
+            isinstance(ref, dict) and (not source or ref.get("ticket_source") == source)
+            and (not issue or (isinstance(ref.get("ticket_id"), str)
+                               and ref["ticket_id"].casefold() == issue.casefold())) for ref in identities
+        ):
             continue
         rows.append({"run": str(path.parent), "ticket_id": identifier, "ticket_source": board.get("ticket_source"),
+                     **{k: board[k] for k in ("batch", "issues") if k in board},
                      "sample": board.get("sample"),
                      "project": board.get("project"), "goal": board.get("goal"),
                      "status": board["status"], "base": board.get("base"), "candidate": board.get("candidate")})
@@ -144,7 +155,7 @@ def check_ready_evidence(root, board):
     summary = "handoff.md" if "ticket_id" in board else "pull-request.md"
     if handoff["description"] != (root / summary).read_text(encoding="utf-8"):
         raise Blocked("Review summary and handoff disagree")
-    if any(board.get(k) != job.get(k) or handoff.get(k) != job.get(k) for k in ("ticket_id", "ticket_source")):
+    if any(board.get(k) != job.get(k) or handoff.get(k) != job.get(k) for k in ("ticket_id", "ticket_source", "issues")):
         raise Blocked("Ticket identity differs between the plan, board and handoff")
     if handoff.get("target_branch") != job.get("target_branch"):
         raise Blocked("The handoff target branch differs from the approved plan")
@@ -206,7 +217,7 @@ def run_report(root):
                 raise Blocked("Plan-only status conflicts with recorded work or checks")
             result["outcome"] = ("Plan only. No implementation, baseline, build or tests ran in this run. "
                                  "Every listed test or fault is a requirement. No bug has been reproduced here.")
-        for key in ("error", "questions", "baseline", "project", "goal", "sample",
+        for key in ("error", "questions", "baseline", "project", "goal", "sample", "batch", "issues",
                     "provider", "model", "role_models", "role_reasoning_effort"):
             if key in board:
                 result[key] = board[key]

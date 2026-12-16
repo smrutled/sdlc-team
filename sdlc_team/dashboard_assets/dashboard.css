@@ -90,6 +90,13 @@ code{font:12px/1.4 "Cascadia Mono",Consolas,monospace}
 .primary{color:white;background:var(--blue);border:0;flex:none}
 .primary:hover{background:#2047a9}
 .section-head{padding:16px 22px}
+.batch-panel .section-head{flex-wrap:wrap}
+.batch-rows{max-height:285px;overflow:auto;scrollbar-width:thin}
+.batch-select{display:block;text-align:left;border:0;border-top:1px solid #e9edf4;border-radius:0;width:100%;padding:12px 22px;font-weight:400}
+.batch-select[aria-current=true]{background:#eff4ff;box-shadow:inset 3px 0 var(--blue)}
+.batch-item{display:grid;grid-template-columns:88px minmax(0,1fr) auto;gap:12px;align-items:center;line-height:1.5}
+.item-num{color:var(--blue)}
+.intro>.meta:last-child{margin:10px 0 4px}
 .count{font-size:12px;color:#52627c}
 .assignment,.check,.tabs,.summary{border-top:1px solid #e9edf4;padding:14px 22px}
 .assignment{display:grid;grid-template-columns: minmax(175px,23%) minmax(0,1fr) auto;align-items:center;gap:16px}
@@ -132,6 +139,9 @@ footer{text-align:center;padding:2px 20px 24px}
   header{padding:12px 15px}
 }
 @media(max-width:540px){
+  .batch-item{grid-template-columns:1fr auto;gap:6px}
+  .issue-name{grid-row:2;grid-column:1/-1}
+  .batch-select{padding:10px 16px}
   .brand{font-size:16px}
   .controls{gap:6px}
   #sync{font-size:11px}

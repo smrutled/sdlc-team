@@ -64,6 +64,20 @@ def _round(record, number):
                           for m in record.get("mutations", [])[:6]]}
 
 
+def _batch(folder, board):
+    batch = board.get("batch")
+    if not batch:
+        return None
+    if (batch["id"] != folder.parent.name or type(batch["number"]) is not int
+            or batch["phase"] not in ("plan", "execute") or not isinstance(board["issues"], list)):
+        raise Blocked("Invalid batch record")
+    return {"number": batch["number"], "phase": batch["phase"],
+            "team": batch["team"] if type(batch["team"]) is int else None,
+            "overlaps": _strings(batch["overlaps"]),
+            "issues": [{k: _text(issue.get(k)) for k in ("ticket_id", "ticket_source", "title")}
+                       for issue in board["issues"]]}
+
+
 def _overview(folder, board, stamp, run_id):
     if not isinstance(board["status"], str) or not isinstance(board["tickets"], dict):
         raise Blocked("Invalid board")
@@ -79,6 +93,7 @@ def _overview(folder, board, stamp, run_id):
             pass
     return {"id": run_id,
             "updated": stamp // 1_000_000, "run": folder.name,
+            "batch": _batch(folder, board),
             **{key: _text(board.get(key)) for key in
                ("project", "ticket_id", "ticket_source", "goal", "status", "sample")}}
 
@@ -97,6 +112,7 @@ def _details(folder, board):
                         "model": _text(board.get("role_models", {}).get(role, board.get("model"))),
                         "error": _text(t.get("error"), 600)})
     return {"folder": str(folder), "rounds": rounds, "tickets": tickets,
+            "branch": _text(board.get("branch")),
             "base": _text(board.get("base"), 12), "candidate": _text(board.get("candidate"), 12),
             "checks": _strings(board.get("planned_checks")), "error": _text(board.get("error"), 900),
             "questions": _strings(board.get("questions")), "blocked_during": _text(board.get("blocked_during")),
@@ -131,6 +147,8 @@ def snapshot(root, selected="", *, recheck=False):
             skipped += 1
     rows = []
     detail = None
+    batch_dir = None
+    siblings = {}
     for stamp, folder in sorted(records, reverse=True):
         key = hashlib.sha256(str(folder).encode()).hexdigest()[:24]
         if recheck and key != selected:
@@ -152,6 +170,10 @@ def snapshot(root, selected="", *, recheck=False):
                     return {"verified": report["evidence_checked"] is True, "candidate": report["candidate"][:12],
                             "unreported": _strings(report.get("declared_test_names", {}).get("absent_from_ctest_reports"))}
                 detail = {**row, **_details(folder, board)}
+                if row["batch"]:
+                    batch_dir = folder.parent
+            if row["batch"]:
+                siblings[folder] = row
             rows.append(row)
         except BAD_DATA:
             if recheck:
@@ -159,6 +181,20 @@ def snapshot(root, selected="", *, recheck=False):
             skipped += 1
     if recheck:
         return {"verified": False}
+    if batch_dir:
+        # An active batch may exceed the recent-history limit. Never follow paths supplied in a board.
+        for stamp, folder in records:
+            if folder.parent != batch_dir or folder in siblings:
+                continue
+            try:
+                key = hashlib.sha256(str(folder).encode()).hexdigest()[:24]
+                row = _overview(folder, _read(folder / "board.json"), stamp, key)
+                if row["batch"]:
+                    siblings[folder] = row
+            except BAD_DATA:
+                skipped += 1
+        detail["peers"] = sorted((row for folder, row in siblings.items() if folder.parent == batch_dir),
+                                 key=lambda row: row["batch"]["number"])
     return {"runs": rows, "selected": detail, "skipped": skipped}
 
 

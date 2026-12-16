@@ -97,11 +97,13 @@ def checkout_changed(repo):
     ))
 
 
-def clone(source, destination, commit, branch=None, *, preserve_lfs=None):
+def clone(source, destination, commit, branch=None, *, preserve_lfs=None, checkout=True):
     use_lfs = uses_git_lfs(source) if preserve_lfs is None else bool(preserve_lfs)
     if use_lfs and not shutil.which("git-lfs"):
         raise Blocked("Git LFS is required to hydrate the candidate checkout")
-    git(destination.parent, "clone", "--no-local", "--no-checkout", "--origin", "source",
+    # Cloning a linked candidate for proof should only expose its own branch.
+    scope = ["--single-branch", "--no-tags"] if (source / ".git").is_file() and not branch else []
+    git(destination.parent, "clone", "--no-local", "--no-checkout", *scope, "--origin", "source",
         "--", str(source), str(destination))
     git(destination, "config", "--remove-section", "remote.source")
     git(destination, "config", "core.autocrlf", "false")
@@ -111,6 +113,8 @@ def clone(source, destination, commit, branch=None, *, preserve_lfs=None):
         git(destination, "config", "lfs.storage", str(destination / ".git" / "lfs"))
         git(destination, "config", "lfs.url", destination.resolve().as_uri())
         restore_lfs_objects(source, destination, commit)
+    if not checkout:
+        return
     git(destination, "checkout", "--detach", commit)
     if branch:
         git(destination, "switch", "-c", branch)

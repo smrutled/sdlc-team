@@ -28,6 +28,17 @@ class CopilotCatalogTests(unittest.TestCase):
 
 
 class CopilotModelEvidenceTests(unittest.TestCase):
+    def test_skill_evidence_requires_a_matched_successful_invocation(self):
+        output = "\n".join([
+            event("session.skills_loaded", skills=["available"]),
+            event("tool.execution_start", toolName="skill", toolCallId="a", arguments={"skill": "reader"}),
+            event("tool.execution_start", toolName="skill", toolCallId="b", arguments={"skill": "failed"}),
+            event("tool.execution_complete", toolCallId="b", success=False),
+            event("tool.execution_complete", toolCallId="a", success=True),
+            event("assistant.message", content="{}"),
+        ])
+        self.assertEqual(copilot_completion(output, "auto").skills, ("reader",))
+
     def test_timeout_gives_an_actionable_message_without_cli_internals(self):
         model = CopilotModel.__new__(CopilotModel)
         model.model, model.command, model.timeout = "mai-code-2", ["copilot"], 180

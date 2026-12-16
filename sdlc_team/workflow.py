@@ -84,11 +84,12 @@ def export_agents(destination):
 
 class Workflow:
     def __init__(self, repo, run_dir, job, workers, repairs, provider_name, model_name, *,
-                 role_models=None, role_reasoning_effort=None, sample=None):
+                 role_models=None, role_reasoning_effort=None, sample=None, batch=None, item=None):
         self.repo = repo
         self.run_dir = run_dir
         self._board_lock = RLock()
         self.integration = run_dir / "candidate"
+        self.batch = batch
         self.job = job
         self.limits = validate_limits(job.get("limits"))
         self.workers = workers
@@ -111,15 +112,17 @@ class Workflow:
                       "tickets": {}, "attempts": []}
         if sample:
             self.board["sample"] = sample
+        if batch:
+            self.board.update(status="queued", base=batch.base, batch=item, issues=job["issues"])
         if self.role_models:
             self.board["role_models"] = self.role_models
         if self.role_reasoning_effort:
             self.board["role_reasoning_effort"] = self.role_reasoning_effort
         self.save()
 
-    def _snapshot(self, repo):
+    def _snapshot(self, repo, revision="HEAD"):
         return Snapshot(
-            repo,
+            repo, revision=revision,
             max_file=self.limits["max_file_bytes"],
             max_context=self.limits["max_context_chars"],
             max_inventory=self.limits["max_inventory_bytes"],
@@ -156,6 +159,7 @@ class Workflow:
                     write_json(self.run_dir / f"model-{name}-{number}.json", {
                         "role": role, "requested_model": self.role_models.get(role, self.board["model"]),
                         "reported_model": reply.model,
+                        "skill_calls": list(reply.skills),
                     })
                     raw = reply.text
                 else:
@@ -498,6 +502,15 @@ class Workflow:
             raise Blocked(f"QA needs clarification. {cases}")
         return cases
 
+    def _verify(self, *args, **kwargs):
+        if not self.batch:
+            return verify(*args, **kwargs)
+        status = self.board["status"]
+        self.stage("waiting_for_build")
+        with self.batch.builds:
+            self.stage(status)
+            return verify(*args, **kwargs)
+
     def test_mutations(self, record, attempt, mutations):
         if not mutations:
             return
@@ -520,7 +533,7 @@ class Workflow:
                               f"candidate in {mutation['path']}. {error}") from error
             clone(self.integration, repo, record["commit"], "qa-mutation", preserve_lfs=self.job.get("git_lfs"))
             commit = commit_changes(repo, changes, f"QA mutation {index}", file_formats=snapshot.file_formats)
-            results = verify(repo, commit, directory, 1, qa.mutation_checks(self.job["checks"]),
+            results = self._verify(repo, commit, directory, 1, qa.mutation_checks(self.job["checks"]),
                              default_vs_dev_env=self.job.get("vs_dev_env"), preserve_lfs=self.job.get("git_lfs"),
                              qa_cases=self.qa_cases)
             item.update(commit=commit, proof=f"{directory.name}/proof-1/results.json",
@@ -540,7 +553,7 @@ class Workflow:
         if not last:
             return {}
         self.stage("checking_baseline")
-        results = verify(self.integration, base, self.run_dir, 0, checks[:last],
+        results = self._verify(self.integration, base, self.run_dir, 0, checks[:last],
                          default_vs_dev_env=self.job.get("vs_dev_env"), preserve_lfs=self.job.get("git_lfs"),
                          on_progress=self.checking)
         self.board.pop("in_progress", None)
@@ -558,15 +571,22 @@ class Workflow:
             resume = Path(resume).resolve()
             previous = resume / "plan.json"
             self.board["resumed_from"] = str(resume)
-        base = git(self.repo, "rev-parse", "--verify", "HEAD", checkout_settings=True).decode().strip()
+        base = self.batch.base if self.batch else git(
+            self.repo, "rev-parse", "--verify", "HEAD", checkout_settings=True).decode().strip()
         self.board["base"] = base
-        self.author = repo_git_author(self.repo)
+        self.author = self.batch.author if self.batch else repo_git_author(self.repo)
         if self.job.get("target_branch"):
             git(self.repo, "check-ref-format", f"refs/heads/{self.job['target_branch']}")
-        if checkout_changed(self.repo):
-            raise Blocked("The target repo has uncommitted changes. Use a clean checkout of the intended base")
-        clone(self.repo, self.integration, base, self.branch, preserve_lfs=self.job.get("git_lfs"))
-        snapshot = self._snapshot(self.integration)
+        if self.batch:
+            # Each planner reads immutable objects. Only approved execution needs a worktree.
+            if not plan_only:
+                self.batch.checkout(self.integration, self.branch)
+            snapshot = self._snapshot(self.repo if plan_only else self.integration, base)
+        else:
+            if checkout_changed(self.repo):
+                raise Blocked("The target repo has uncommitted changes. Use a clean checkout of the intended base")
+            clone(self.repo, self.integration, base, self.branch, preserve_lfs=self.job.get("git_lfs"))
+            snapshot = self._snapshot(self.integration)
         scan = Orientation(snapshot, self.job["focus"], self.job["goal"], self.job["write_paths"])
         tasks = self.plan(snapshot, previous, scan)
         guidance = scan.guidance
@@ -619,7 +639,7 @@ class Workflow:
             if len(patch) > self.limits["max_diff_bytes"]:
                 raise Blocked(f"Candidate diff exceeds the independent review limit of "
                               f"{self.limits['max_diff_bytes']:,} bytes. Split the job or raise limits.max_diff_bytes")
-            results = verify(self.integration, commit, self.run_dir, attempt, self.job["checks"],
+            results = self._verify(self.integration, commit, self.run_dir, attempt, self.job["checks"],
                              default_vs_dev_env=self.job.get("vs_dev_env"), preserve_lfs=self.job.get("git_lfs"),
                              baseline_tests=baseline_tests, qa_cases=self.qa_cases, on_progress=self.checking)
             self.board.pop("in_progress", None)
@@ -786,6 +806,8 @@ class Workflow:
             reported = report["reported_model"]
             if reported:
                 reports.append(f"- `{report['role']}` reported `{reported}` · [call evidence]({evidence.name})")
+            if report.get("skill_calls"):
+                reports.append(f"- `{report['role']}` loaded skills · " + ", ".join(report["skill_calls"]))
         if reports:
             lines.extend([*reports, ""])
         if board["tickets"]:
@@ -842,10 +864,18 @@ class Workflow:
         base, commit = self.board["base"], record["commit"]
         target = self.job.get("target_branch", "Unspecified")
         title = (f"{self.job['ticket_id']} " if self.job.get("ticket_id") else "") + self.job["goal"].splitlines()[0]
+        if len(self.job.get("issues", [])) > 1:
+            ids = [issue["ticket_id"] for issue in self.job["issues"] if "ticket_id" in issue]
+            title = " ".join([*ids, title])
         git(self.integration, "bundle", "create", str(self.run_dir / "candidate.bundle"), self.branch, f"^{base}")
         changed = git(self.integration, "diff", "--name-only", "-z", base, commit).decode("utf-8").split("\0")
         lines = [f"# {title}", "", "## Changed files", ""]
         lines.extend(f"- `{path}`" for path in changed if path)
+        if self.batch:
+            lines.extend(["", "## Batch review", "", "Verified independently. Check for conflicts and retest "
+                          "the combined changes before merging."])
+            for path in self.board["batch"]["overlaps"]:
+                lines.append(f"- Another item also plans to use `{path}`.")
         lines.extend(["", "## Acceptance criteria and reviewer judgments", ""])
         for item in sorted(verdict["coverage"], key=lambda entry: entry["criterion"]):
             number = item["criterion"]
@@ -871,6 +901,7 @@ class Workflow:
         write_json(self.run_dir / "handoff.json", {
             "title": title, "description": document, "ticket_id": self.job.get("ticket_id"),
             "ticket_source": self.job.get("ticket_source"),
+            **({"issues": self.job["issues"]} if self.batch else {}),
             "source_branch": self.branch, "target_branch": self.job.get("target_branch"),
             "base_commit": base, "verified_commit": commit, "checks": record["checks"],
             "review": record["review"],
