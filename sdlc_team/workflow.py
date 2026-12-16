@@ -249,7 +249,7 @@ class Workflow:
             if saved["base"] != self.board["base"] or not matches:
                 raise Blocked("The saved plan is tied to a different base commit or normalized job")
             if "qa" in self.job["checks"][-1]:
-                self.qa_cases = qa.validate_cases({"cases": saved.get("qa_cases")}, count)
+                self.qa_cases = qa.validate_cases({"cases": saved.get("qa_cases")}, count, self.job["checks"][-1]["qa"])
             elif "qa_cases" in saved:
                 raise Blocked("QA cases require an approved probe")
             tasks = protocol.plan_tasks({"tasks": saved["tasks"]}, snapshot, self.job["write_paths"], documents,
@@ -329,13 +329,15 @@ class Workflow:
                 payload["instruction"] = "The requested context is included. Return tasks, clarification questions, or one final read request."
         raise Blocked("CHIEF did not produce a plan")
 
-    def draft(self, task, files, documents, resume):
+    def draft(self, task, files, documents, resume, required_outputs=()):
         name = f"work-{task['id']}"
         criteria = self.job["acceptance"]
         # Older approved plans did not assign individual criteria to tickets.
         numbers = task.get("covers", range(1, len(criteria) + 1))
         requirements = [{"criterion": n, "text": criteria[n - 1]} for n in numbers]
         payload = {"ticket": task, "files": files, "documents": documents, "requirements": requirements}
+        if required_outputs:
+            payload["required_outputs"] = list(required_outputs)
         if task["id"] in self.ticket_guidance:
             payload["repository_guidance"] = self.ticket_guidance[task["id"]]
         variants = {p: self.source_variants[p] for p in task["write"] if p in self.source_variants}
@@ -346,6 +348,8 @@ class Workflow:
         model = self.role_models.get(role, self.board["model"])
         effort = self.role_reasoning_effort.get(role, getattr(self.provider, "reasoning", None))
         fingerprint_inputs = [role_prompt(role, editor=True), payload, provider, model]
+        if getattr(self.provider, "worker_skills", False):
+            fingerprint_inputs.append("worker_skills")
         # Preserve older receipts when no effort applies. Copilot Auto ignores effort overrides.
         if effort and (provider != "copilot" or model != "auto"):
             fingerprint_inputs.append(effort)
@@ -353,21 +357,27 @@ class Workflow:
         receipt_name = f"{name}.receipt.json"
         response_name = f"{name}.json"
         max_file = self.limits["max_file_bytes"]
+
+        def validate(response):
+            changes = protocol.edits(response, files, task["write"], max_file=max_file)
+            missing = [p for p in required_outputs if changes.get(p, files[p]) is None
+                       or (files[p] is None and not changes[p].strip())]
+            if missing:
+                raise Blocked("Supply complete files required by dependent tickets: " + ", ".join(missing))
+            return response, changes
+
         if resume and (resume / receipt_name).is_file():
             try:
                 receipt = read_json(resume / receipt_name)
                 response = read_json(resume / response_name)
                 if receipt == {"inputs": inputs, "response": fingerprint(response)}:
-                    changes = protocol.edits(response, files, task["write"], max_file=max_file)
+                    _, changes = validate(response)
                     write_json(self.run_dir / response_name, response)
                     write_json(self.run_dir / receipt_name, receipt)
                     return changes, True
             except Blocked:
                 # Unreadable or invalid prior drafts can be regenerated in the new run.
                 pass
-
-        def validate(response):
-            return response, protocol.edits(response, files, task["write"], max_file=max_file)
 
         response, changes = self.ask(task["role"], name, payload, validate, editor=True)
         write_json(self.run_dir / receipt_name, {"inputs": inputs, "response": fingerprint(response)})
@@ -379,13 +389,13 @@ class Workflow:
             self.save()
         print(f"Blocked {ticket}: {message}", flush=True)
 
-    def run_worker(self, task, files, references, resume):
+    def run_worker(self, task, files, references, resume, required_outputs):
         ticket = task["id"]
         with self._board_lock:
             self.board["tickets"][ticket]["state"] = "working"
             self.save()
         try:
-            draft = self.draft(task, files, references, resume)
+            draft = self.draft(task, files, references, resume, required_outputs)
         except (Blocked, OSError, UnicodeError) as error:
             self.fail_ticket(ticket, error)
             return None
@@ -399,11 +409,14 @@ class Workflow:
         tickets = self.board["tickets"]
         by_id = {task["id"]: task for task in tasks}
         ancestors = {}
+        consumers = {task["id"]: set() for task in tasks}
         for task in tasks:
             lineage = set(task["depends_on"])
             for dep in task["depends_on"]:
                 lineage.update(ancestors.get(dep, ()))
             ancestors[task["id"]] = lineage
+            for dependency in lineage:
+                consumers[dependency].update(task["read"])
         documents = self.job.get("documents", {})
         pending = list(tasks)
         while pending:
@@ -464,7 +477,8 @@ class Workflow:
                     except (Blocked, OSError, UnicodeError) as error:
                         self.fail_ticket(task["id"], error)
                         continue
-                    futures[task["id"]] = pool.submit(self.run_worker, task, files, references, resume)
+                    required = [p for p in task["write"] if p in consumers[task["id"]]]
+                    futures[task["id"]] = pool.submit(self.run_worker, task, files, references, resume, required)
 
                 for task in ready:
                     ticket = task["id"]
@@ -526,12 +540,13 @@ class Workflow:
     def design_qa(self, config):
         self.stage("designing_tests")
         payload = {"goal": self.job["goal"], "acceptance": self.job["acceptance"], "contract": config["contract"]}
+        payload.update({k: config[k] for k in ("input_chars", "expected_chars") if k in config})
 
         def validate(response):
             if "blocked" in response:
                 fields(response, ("blocked",))
                 return string(response["blocked"], 1000)
-            return qa.validate_cases(response, len(payload["acceptance"]))
+            return qa.validate_cases(response, len(payload["acceptance"]), config)
 
         cases = self.ask("qa", "qa-design", payload, validate)
         if isinstance(cases, str):
@@ -602,12 +617,49 @@ class Workflow:
         return {check["name"]: tests["passed"] + tests["failed"] for check in results
                 if (tests := check.get("tests"))}
 
-    def execute(self, plan_only=False, previous=None, *, resume=None):
+    def _tree(self):
+        return git(self.integration, "rev-parse", "HEAD^{tree}").decode().strip()
+
+    def _restore_repair(self, resume, checkpoint, all_writes):
+        if not all(t.get("reused_draft") for t in self.board["tickets"].values()):
+            raise Blocked("Repair recovery requires every original worker draft to match")
+        if self._tree() != checkpoint["draft_tree"]:
+            raise Blocked("Replayed drafts differ from the original pre-repair tree")
+        prior = resume / "candidate"
+        commit = head(prior)
+        if commit != checkpoint["commit"]:
+            raise Blocked("The prior repair commit has changed")
+        # Restore only approved paths from committed Git objects. Never copy
+        # the prior checkout's working files, untracked files or check results.
+        original = self._snapshot(self.integration)
+        draft = original.context([], all_writes)
+        repaired = self._snapshot(prior, commit).context([], all_writes)
+        changes = {p: repaired[p] for p in all_writes if repaired[p] != draft[p]}
+        if changes:
+            self.board["candidate"] = commit_changes(self.integration, changes, "Restore prior repair",
+                                                     file_formats=original.file_formats, author=self.author)
+        if self._tree() != checkpoint["tree"]:
+            raise Blocked("Restored files do not match the complete saved repair tree")
+        self.board["restored_repair"] = commit
+        self.board["repair_checkpoint"] = {**checkpoint, "commit": head(self.integration)}
+        self.save()
+
+    def execute(self, plan_only=False, previous=None, *, resume=None, resume_repairs=False):
+        if resume_repairs and not resume:
+            raise Blocked("Select a prior blocked run to restore repairs")
         if resume:
             resume = Path(resume).resolve()
             previous = resume / "plan.json"
             self.board["resumed_from"] = str(resume)
             original = read_json(resume / "board.json")
+            if resume_repairs:
+                if (not isinstance(original, dict) or original.get("status") != "blocked"
+                        or not isinstance(original.get("repair_checkpoint"), dict)):
+                    raise Blocked("No saved repair in this blocked run. Use --resume alone to reuse drafts")
+                checkpoint = original["repair_checkpoint"]
+                fields(checkpoint, ("draft_tree", "commit", "tree"))
+                if checkpoint["commit"] != original.get("candidate"):
+                    raise Blocked("Repair checkpoint does not match the prior candidate")
             if isinstance(original, dict) and "plan_id" in original:
                 self.board["plan_id"] = original["plan_id"]
         base = self.batch.base if self.batch else git(
@@ -667,6 +719,8 @@ class Workflow:
         self.implement(tasks, resume)
         documents = self.job.get("documents", {})
         all_writes = list(dict.fromkeys(path for task in tasks for path in task["write"]))
+        if resume_repairs:
+            self._restore_repair(resume, checkpoint, all_writes)
         prior_repairs = []
         for attempt in range(1, self.repairs + 2):
             self.stage("verifying")
@@ -761,9 +815,13 @@ class Workflow:
             repair = self._run_repair(attempt, repair_payload, snapshot, repair_files, all_writes)
             if "blocked" in repair:
                 raise Blocked(f"Repair reported a blocker. {repair['blocked']}")
+            if not self.batch and "repair_checkpoint" not in self.board:
+                self.board["repair_checkpoint"] = {"draft_tree": self._tree()}
             self.board["candidate"] = commit_changes(self.integration, repair["changes"],
                                                      f"Address verification findings ({attempt})",
                                                      file_formats=snapshot.file_formats, author=self.author)
+            if not self.batch:
+                self.board["repair_checkpoint"].update(commit=self.board["candidate"], tree=self._tree())
             prior_repairs.append({
                 "attempt": attempt,
                 "failed_checks": failed,

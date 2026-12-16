@@ -141,6 +141,29 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(head(self.repo), self.original_commit)
         self.assertEqual(git(self.repo, "status", "--porcelain"), b"")
 
+    def test_recover_repaired_tree_rechecks_everything_and_ignores_working_files(self):
+        initial = self.workflow("rejected", ScriptedModel(False, False), repairs=1)
+        with self.assertRaisesRegex(Blocked, "review requested changes") as blocked:
+            initial.execute()
+        initial.block(blocked.exception)
+        self.assertEqual(len(initial.board["attempts"]), 2)
+        (initial.integration / "numbers_tool.py").write_text("not committed")
+        (initial.integration / "untracked.txt").write_text("ignore")
+        retry = self.workflow("recovered")
+        retry.execute(resume=initial.run_dir, resume_repairs=True)
+        self.assertTrue(run_report(retry.run_dir)["evidence_checked"])
+        self.assertEqual(retry.board["restored_repair"], initial.board["candidate"])
+        self.assertEqual(len(retry.board["attempts"]), 1)
+        self.assertFalse((retry.integration / "untracked.txt").exists())
+        self.assertEqual(retry._tree(), initial._tree())
+        self.assertTrue((retry.run_dir / "review-1.json").exists())
+        initial.board["repair_checkpoint"]["tree"] = "0"*40
+        initial.save()
+        mismatch = self.workflow("wrong-tree")
+        with self.assertRaisesRegex(Blocked, "saved repair tree"):
+            mismatch.execute(resume=initial.run_dir, resume_repairs=True)
+        self.assertFalse((mismatch.run_dir / "candidate.bundle").exists())
+
     def test_review_rejection_blocks_even_when_checks_pass(self):
         workflow = self.workflow("review-blocked", ScriptedModel(True, False))
         with self.assertRaises(Blocked):
@@ -489,6 +512,49 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("reused draft", (retried.run_dir / "run-summary.md").read_text(encoding="utf-8"))
         self.assertEqual(retried.board["status"], "ready_for_human_review")
         self.assertEqual(read_json(initial.run_dir / "board.json")["status"], "blocked")
+
+    def test_incomplete_worker_retries_before_commit_and_on_resume(self):
+        class Incomplete(ScriptedModel):
+            attempts = 0
+            def complete(worker, role, payload):
+                data = json.loads(payload)
+                if role.startswith("You are CHIEF"):
+                    first = ticket("lib", "value.h")
+                    first["write"].append("value.cpp")
+                    return json.dumps({"tasks": [first, ticket("bridge", "text_tool.py", ["lib"]),
+                        ticket("user", "numbers_tool.py", ["bridge"], ["value.cpp"])]})
+                if data.get("ticket", {}).get("id") == "lib":
+                    worker.attempts += 1
+                    self.assertEqual(data["required_outputs"], ["value.cpp"])
+                    if worker.attempts > 1:
+                        self.assertIn("value.cpp", data["validation_error"])
+                    changes = [{"op": "create", "path": "value.h", "text": "#pragma once"}]
+                    if worker.attempts == 2:
+                        changes.append({"op": "create", "path": "value.cpp", "text": "  "})
+                    if worker.attempts == 3:
+                        changes.append({"op": "create", "path": "value.cpp", "text": "int value(){return 1;}"})
+                    return json.dumps({"summary": "Implement library", "edits": changes})
+                return super().complete(role, payload)
+
+        model = Incomplete(True)
+        first = self.workflow("new-library", model)
+        first.job["write_paths"] += ["value.h", "value.cpp"]
+        first.execute()
+        self.assertEqual(model.attempts, 3)
+        self.assertEqual(git(first.integration, "rev-list", "--count", "HEAD", "^"+self.original_commit).strip(), b"3")
+        # Even a cached draft whose receipt matches must satisfy current output validation.
+        from sdlc_team.workflow import fingerprint
+        response = read_json(first.run_dir / "work-lib.json")
+        response["edits"].pop()
+        receipt = read_json(first.run_dir / "work-lib.receipt.json")
+        write_json(first.run_dir / "work-lib.json", response)
+        write_json(first.run_dir / "work-lib.receipt.json", dict(receipt, response=fingerprint(response)))
+        model.attempts = 0
+        second = self.workflow("resume-library", model)
+        second.job["write_paths"] += ["value.h", "value.cpp"]
+        second.execute(resume=first.run_dir)
+        self.assertEqual(model.attempts, 3)
+        self.assertFalse(second.board["tickets"]["lib"]["reused_draft"])
 
     def test_resume_checks_saved_response_fingerprint(self):
         initial = self.workflow("initial", ScriptedModel(first_candidate_passes=True))

@@ -79,6 +79,15 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(run["started"], 12000)
         self.assertEqual(run["activity"], [{"at": 12300, "kind": "task", "name": "a", "state": "working"}])
 
+    def test_transient_file_locks_do_not_interrupt_revision_scans(self):
+        self.board("locked")
+        with Dashboard(self.root) as server:
+            with patch("sdlc_team.dashboard._folders", return_value=[self.root / "locked"]), \
+                    patch.object(Path, "stat", side_effect=PermissionError("temporary lock")):
+                self.assertEqual(server.revision(), {})
+            server._next_scan = 0
+            self.assertIn(self.root / "locked", server.revision())
+
     def test_local_event_stream_notifies_changes_without_sending_run_content(self):
         with Dashboard(self.root) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -96,6 +105,8 @@ class DashboardTests(unittest.TestCase):
                             path.unlink()
                         self.assertEqual(response.readline(), b"data: changed\n")
                         self.assertEqual(response.readline(), b"\n")
+                    server.shutdown()
+                    self.assertEqual(response.readline(), b"")
                 connection.close()
             finally:
                 server.shutdown()
@@ -170,3 +181,16 @@ class DashboardTests(unittest.TestCase):
         report.assert_called_once_with(board.parent)
         self.assertNotIn(b"private", response)
         self.assertTrue(json.loads(response)["verified"])
+        self.assertNotIn(b'"diff"', response)
+        changes = prefix+"changes/"+key
+        request(changes, 404, headers={"Sec-Fetch-Site": "cross-site"})
+        request(prefix+"changes/../candidate.diff", 404)
+        report.return_value.update(diff="+new code", evidence_checked=False)
+        self.assertEqual(json.loads(request(changes)), {"verified": False})
+        report.return_value.update(evidence_checked=True, candidate="different")
+        self.assertEqual(json.loads(request(changes)), {"verified": False})
+        report.return_value.update(candidate="abc")
+        change = json.loads(request(changes))
+        self.assertEqual(change["diff"], "+new code")
+        self.assertNotIn("reviewer_assessments", change)
+        report.assert_called_with(board.parent, include_diff=True)

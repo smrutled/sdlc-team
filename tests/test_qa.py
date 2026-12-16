@@ -110,6 +110,15 @@ class QATests(unittest.TestCase):
         self.assertEqual(run.provider.roles, ["CHIEF", "QA", "MISC"])
         self.assertFalse((run.run_dir / "candidate.bundle").exists())
 
+    def test_contract_character_limits_reject_invalid_probe_cases_before_approval(self):
+        cfg = {"contract": "Channel", "input_chars": "adwur", "expected_chars": "0123456789,"}
+        qa.validate_config(cfg)
+        valid = dict(CASE, input="dadru", expected="1,2,0")
+        self.assertEqual(qa.validate_cases({"cases": [valid]}, 1, cfg), [valid])
+        for bad in (dict(valid, input="dadr u"), dict(valid, expected="blocked")):
+            with self.assertRaisesRegex(Blocked, "only these characters"):
+                qa.validate_cases({"cases": [bad]}, 1, cfg)
+
     def test_bad_inputs_and_uncovered_criteria_are_rejected(self):
         for cases in ([], [CASE, CASE], [{**CASE, "criterion": True}], [{**CASE, "input": "x\ny"}],
                       [{**CASE, "argv": ["run"]}], [{**CASE, "expected": ""}]):

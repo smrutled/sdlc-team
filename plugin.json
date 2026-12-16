@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "sdlc-team",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Plan work in chat, run approved changes, check progress and show test evidence for human review",
   "keywords": ["sdlc", "copilot", "ticket", "git"]
 }

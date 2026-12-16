@@ -5,7 +5,7 @@ const labels = {
   waiting_for_build:'Waiting for build',
   checking_baseline:'Checking baseline', implementing:'Implementing', verifying:'Verifying',
   testing_mutations:'Testing mutations', reviewing:'In review', repairing:'Repairing', blocked:'Blocked',
-  ready_for_human_review:'Handoff recorded', todo:'To do', queued:'Queued', working:'Working',
+  ready_for_human_review:'Ready for your review', todo:'To do', queued:'Queued', working:'Working',
   drafted:'Drafted', review:'Integrated', done:'Done', pass:'Passed', fail:'Failed', error:'Error',
   expected_failure:'Expected failure', detected:'Detected', survived:'Survived', inconclusive:'Inconclusive',
   changes_requested:'Changes requested', running:'Running', interrupted:'Interrupted', pending:'Pending', missing:'No result',
@@ -17,7 +17,7 @@ const bad = ['blocked','fail','error','survived','changes_requested','invalid','
 const quiet = ['todo','pending','queued','drafted','ready_for_human_review','review','missing'];
 const warn = ['expected_failure','planned','inconclusive'];
 const terminal = ['ready_for_human_review','blocked','planned'];
-const steps = ['Planning','Implementation','Verification','Review','Handoff'];
+const steps = ['Planning','Implementation','Verification','AI review','Your review'];
 const stage = {starting:0,planning:0,designing_tests:0,planned:0,checking_baseline:1,implementing:1,
   verifying:2,waiting_for_build:2,testing_mutations:2,repairing:1,reviewing:3,ready_for_human_review:4};
 const tone = state => good.includes(state) ? 'good' : bad.includes(state) ? 'bad' :
@@ -106,7 +106,7 @@ function batchGroup(status) {
   if (status==='queued') return 'Queued';
   if (status==='blocked') return 'Blocked';
   if (status==='planned') return 'Planned';
-  if (status==='ready_for_human_review') return 'Handoff';
+  if (status==='ready_for_human_review') return 'Your review';
   return 'Active';
 }
 function batchPanel(r) {
@@ -177,7 +177,7 @@ function batchPanel(r) {
   function render() {
     const active=document.activeElement?.dataset.filter;
     filters.replaceChildren();
-    for (const name of ['All','Active','Queued',planning?'Planned':'Handoff','Blocked','Shared files']) {
+    for (const name of ['All','Active','Queued',planning?'Planned':'Your review','Blocked','Shared files']) {
       const total=r.peers.filter(p=>matches(p,name)).length;
       if (name==='Shared files'&&!total&&name!==view.filter) continue;
       const b=button('','filter',()=>chooseFilter(name));
@@ -272,12 +272,13 @@ function intro(r) {
       div('',r.questions.join(' ')||r.error||'Check the saved run summary for details.')));
   }
   if (r.status==='ready_for_human_review') {
-    const b=button(checking?'Checking…':'Recheck evidence','primary',verify);
-    b.disabled=checking;
-    const message=evidence?.verified?'Saved evidence checked at '+evidence.when+'. Ready for human review.':
-      evidence?'Could not verify saved evidence. Use the Copilot status report before handoff.':
-      'Saved results only. Recheck the evidence before handoff.';
-    card.append(div('note line '+(evidence?.verified?'good':evidence?'bad':'active'),text(message),b));
+    const b=button(checking?'Checking…':'Recheck evidence','',()=>verify(false));
+    const open=button('Review changes','primary',()=>verify(true));
+    b.disabled=open.disabled=checking;
+    const message=evidence?.verified?'Saved evidence checked at '+evidence.when+'. Review the diff before requesting a PR.':
+      evidence?'Could not verify this run. Ask Copilot for the failure details before proceeding.':
+      'Review changes checks the saved evidence and opens the local diff. Nothing is published here.';
+    card.append(div('note review-actions '+(evidence?.verified?'good':evidence?'bad':'active'),text(message),div('controls',open,b)));
     if (evidence?.unreported?.length) card.append(div('note warn','Declared names absent from CTest reports · '+evidence.unreported.join(', ')));
   }
   return card;
@@ -420,16 +421,92 @@ function drawDetail() {
     if (field&&cursor) field.setSelectionRange(...cursor);
   }
 }
-async function verify() {
+const reviewDrafts=new Map();
+function reviewChanges(r, data) {
+  const key=r.id+':'+data.commit;
+  const draft=reviewDrafts.get(key)||{line:null,comment:''};
+  reviewDrafts.set(key,draft);
+  // Use generated identifiers only. Never insert code, titles or arbitrary paths into a chat instruction.
+  const ticket=/^[\w#.-]{1,70}$/.test(r.ticket_id)?'ticket '+r.ticket_id+', ':'';
+  const run=/^\d{8}-\d{6}-[0-9a-f]{8}(?:-\d{4,})?$/.test(r.run)?'run '+r.run+', ':'';
+  const target=ticket+run+'commit '+data.commit;
+  const dialog=el('dialog','review-dialog');
+  dialog.setAttribute('aria-label','Review changes');
+  const close=button('Close','',()=>dialog.close());
+  dialog.onclose=()=>dialog.remove();
+  const diff=div('patch');
+  const actions=div('review-actions');
+  const location=text('','small');
+  const notes=el('textarea','review-notes');
+  notes.setAttribute('aria-label','Review comment');
+  notes.placeholder='What should change? Your notes stay in this tab until you copy and send them.';
+  notes.value=draft.comment;
+  function messages() {
+    const where=draft.line?'candidate.diff line '+draft.line:'Whole change';
+    location.textContent=where;
+    const feedback='SDLC Team review feedback for '+target+'. '+where+'. Check this exact candidate. Propose a follow-up plan and wait for approval. Do not publish.\n\n'+draft.comment.trim();
+    const pr='I reviewed '+target+'. Recheck the exact saved evidence, confirm the repository and target branch, and open a draft PR for this commit. Stop if ambiguous or already submitted. Do not merge or close the ticket.';
+    const copy=copyButton(feedback,'Copy feedback','Copy review feedback');
+    copy.disabled=!draft.comment.trim();
+    const request=copyButton(pr,'Copy draft PR request','Copy draft PR request');
+    request.disabled=!run||!!draft.comment.trim()||!!draft.line||!!r.sample;
+    actions.replaceChildren(text('Paste one message into Copilot Chat.','small'),div('controls',copy,request));
+  }
+  notes.oninput=()=>{draft.comment=notes.value;messages();};
+  const lines=data.diff.split('\n');
+  if (!lines.at(-1)) lines.pop();
+  // Render in pages so large patches cannot flood the browser with DOM nodes.
+  let start=draft.line?Math.floor((draft.line-1)/250)*250:0;
+  const nav=div('line');
+  function render() {
+    const back=button('Previous','copy',()=>{start-=250;render();});
+    const next=button('Next','copy',()=>{start+=250;render();});
+    back.disabled=start===0;
+    next.disabled=start+250>=lines.length;
+    nav.replaceChildren(back,text('Diff lines '+(start+1)+'–'+Math.min(start+250,lines.length)+' of '+lines.length,'small'),next);
+    nav.hidden=lines.length<=250;
+    diff.replaceChildren();
+    lines.slice(start,start+250).forEach((line,index)=>{
+      const number=start+index+1;
+      const tone=line.startsWith('diff ')||line.startsWith('@@')?'hunk':line.startsWith('+')?'addition':line.startsWith('-')?'deletion':'';
+      const b=button(String(number),'line-no',()=>{
+        draft.line=draft.line===number?null:number;
+        for (const item of diff.querySelectorAll('button')) item.setAttribute('aria-pressed',String(item.textContent===String(draft.line)));
+        messages();
+        notes.focus({preventScroll:true});
+      });
+      b.setAttribute('aria-pressed',String(draft.line===number));
+      b.setAttribute('aria-label','Comment on diff line '+number);
+      diff.append(div('patch-row '+tone,b,code(line)));
+    });
+    diff.scrollTop=0;
+  }
+  render();
+  messages();
+  dialog.append(div('line',el('h2','','Review changes'),close),div('bold',title(r)),
+    div('meta',code(r.run),code(data.commit.slice(0,12)),text('Evidence checked · '+evidence.when)),
+    div('small','Select a diff line number to reference it in your feedback. Select it again to clear.'),
+    nav,diff,div('line',location,button('Clear draft','copy',()=>{
+      draft.line=null;draft.comment='';notes.value='';messages();render();
+    })),notes,actions);
+  document.body.append(dialog);
+  dialog.showModal();
+}
+async function verify(changes) {
   const r=current.selected;
+  pinned=r.id;
+  sequence++;
+  drawList();
   checking=true;
   drawDetail();
   try {
-    const res=await fetch('evidence/'+r.id);
+    const res=await fetch((changes?'changes/':'evidence/')+r.id);
     if (!res.ok) throw Error();
     const data=await res.json();
     if (current.selected?.id===r.id && current.selected.updated===r.updated) {
-      evidence={...data,verified:data.verified&&data.candidate===r.candidate,when:new Date().toLocaleTimeString()};
+      evidence={unreported:data.unreported,verified:data.verified&&data.candidate===r.candidate&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(data.commit),
+        when:new Date().toLocaleTimeString()};
+      if (changes&&evidence.verified) reviewChanges(r,data);
     }
   } catch {
     if (current.selected?.id===r.id) evidence={verified:false};

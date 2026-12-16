@@ -4,6 +4,10 @@ For multiple issues or findings, follow [batch intake](skills/sdlc-run/SKILL.md#
 
 For saved plans, use `plans` to find the original plan ID and any prior executions. Follow [saved plans](skills/sdlc-run/SKILL.md#saved-plans) after approval. “Implement both separately” means one batch invocation with concurrent teams and separate branches. Never guess missing inputs.
 
+For review comments, follow [review routing](skills/sdlc-status/SKILL.md#review-comments). Keep the exact run and candidate together, even when several worktrees edit the same path. For an explicit PR request follow [sdlc-handoff](skills/sdlc-handoff/SKILL.md).
+
+Keep the default runs root unless the operator chose a custom root. Store revised inputs under fresh unique filenames in its `inputs/` directory. Never overwrite an earlier plan's inputs or infer a new root from existing subfolders.
+
 For “open the dashboard” or “watch progress live”, use [sdlc-status](skills/sdlc-status/SKILL.md) to launch the local read-only dashboard in a separate terminal. Leave ordinary status questions in chat.
 
 For "what uses this file?" or "what might this change affect?", use the same local preview below with the named file as the focus. Distinguish declared dependencies, possible consumers and measured results. Call out unresolved settings and partial lists.

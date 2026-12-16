@@ -20,6 +20,8 @@
       "argv": ["{build_dir}/qa_probe.exe"],
       "timeout": 15,
       "qa": {
+        "input_chars": "adwur",
+        "expected_chars": "0123456789,",
         "contract": "This probe isolates the two movement rules in a one-row channel. Campaign and docking are checked separately by CTest. Each input starts fresh at x=1, with two lights at x=3 and x=5, zero moves and no history. Send a string of lowercase commands without spaces. d glides to x=9 and a to x=1. Each successful glide costs one move and removes every light along the way. Moving toward a wall while already there or using w has no effect. u undoes one successful glide including all state, or does nothing with no history. r resets everything including history. Output x,remaining,moves as decimal integers with commas and no spaces. Include a single glide, a return trip, a successful glide followed by a blocked move immediately followed by undo, and undo immediately after restart following two successful glides. Assign crossing scenarios to criterion 1 and history scenarios to criterion 2.",
         "mutations": [
           {"name": "Double the move cost", "criterion": 1, "path": "src/sail.cpp", "old": "++moves;", "text": "moves += 2;"},

@@ -49,12 +49,16 @@ def parse_args(argv=None):
     run.add_argument("--model-timeout", type=int, default=180)
     run.add_argument("--copilot-exe", help="Copilot executable or absolute path to it (default: copilot)")
     run.add_argument("--copilot-home", help="Dedicated Copilot settings directory for scheduled runs")
+    run.add_argument("--worker-skills", action="store_true",
+                     help="Allow headless Copilot calls to load personal skills (off by default)")
     run.add_argument("--workers", type=int, default=2, help="Maximum concurrent specialist requests (1–8)")
     run.add_argument("--repairs", type=int, default=1, help="Maximum verification repair attempts (0–6)")
     mode = run.add_mutually_exclusive_group()
     mode.add_argument("--plan-only", action="store_true", help="Write a task board without applying edits")
     mode.add_argument("--use-plan", type=Path, help="Execute a previously generated plan pinned to this job and HEAD")
     mode.add_argument("--resume", type=Path, help="Retry a run in a new directory, reusing matching validated worker drafts")
+    run.add_argument("--resume-repairs", action="store_true",
+                     help="With --resume, restore the last recorded repair and verify it again")
     plans = commands.add_parser("plans", help="List saved plans and the latest execution for each item")
     plans.add_argument("--runs", type=Path)
     plans.add_argument("--ticket-id", "--issue", dest="issue")
@@ -67,6 +71,7 @@ def parse_args(argv=None):
     execute.add_argument("--only", type=int, nargs="+", help="Approved batch item numbers")
     execute.add_argument("--teams", type=int, help="Override the saved concurrent team limit")
     execute.add_argument("--builds", type=int, help="Override the saved concurrent build limit")
+    execute.add_argument("--repairs", type=int, help="Override the saved repair budget (0–6)")
     setup = commands.add_parser("setup", help="Check this computer or remember a work project")
     setup.add_argument("--settings", type=Path, help="File for local defaults")
     setup.add_argument("--advanced", action="store_true", help="Configure models and optional integrations")
@@ -85,6 +90,8 @@ def parse_args(argv=None):
     inspect.add_argument("--goal", default="", help="Rank likely files and skills using the task description")
     chat = commands.add_parser("chat", help="Open Copilot CLI with the SDLC Team intake agent")
     chat.add_argument("--settings", type=Path, help="Saved executable path for Copilot CLI")
+    chat.add_argument("--trust-saved-project", action="store_true",
+                      help="Also trust the saved project directory and its local agent and skill definitions for this chat")
     status = commands.add_parser("status", help="Print a run's board as JSON")
     status.add_argument("run_dir", type=Path)
     batch_status = commands.add_parser("batch-status", help="List all issues and teams in one local batch")
@@ -93,6 +100,8 @@ def parse_args(argv=None):
     recent.add_argument("--runs", type=Path)
     recent.add_argument("--ticket-id", "--issue", dest="issue")
     recent.add_argument("--source", help="Select the ticket source when different projects reuse an ID")
+    recent.add_argument("--commit", help="Match an exact candidate commit from a review")
+    recent.add_argument("--run-id", help="Match the exact run folder name, including batch item suffix")
     report = commands.add_parser("report", help="Check saved run evidence and summarize it for chat")
     report.add_argument("run_dir", type=Path)
     agents = commands.add_parser("export-agents", help="Write native Copilot custom agent profiles")
@@ -155,7 +164,7 @@ def main():
         if args.command == "chat":
             from .setup_wizard import start_chat
 
-            return start_chat(args.settings or default_settings())
+            return start_chat(args.settings or default_settings(), trust_project=args.trust_saved_project)
         if args.command == "batch-status":
             from .batch import batch_status
 
@@ -172,7 +181,7 @@ def main():
             else:
                 root = (args.runs or default_runs()).resolve()
                 result = (saved_plans(root, args.issue, args.source, args.id) if args.command == "plans"
-                          else recent_runs(root, args.issue, args.source))
+                          else recent_runs(root, args.issue, args.source, commit=args.commit, run_id=args.run_id))
             print(json.dumps(result, indent=2, ensure_ascii=True))
             return 0
         if args.command == "export-agents":
@@ -198,6 +207,8 @@ def main():
             raise Blocked("Use batch options with --batch or repeated --ticket inputs")
         if batch and args.resume:
             raise Blocked("Retry batch items with the original --use-plan batch.json and --only item numbers")
+        if args.resume_repairs and not args.resume:
+            raise Blocked("--resume-repairs requires --resume and a blocked run with a saved repair")
         if not batch and tickets:
             args.ticket = args.ticket[0] if args.ticket else None
             args.ticket_json = args.ticket_json[0] if args.ticket_json else None
@@ -256,7 +267,7 @@ def main():
                             role_models=args.role_models, role_reasoning_effort=args.role_reasoning_efforts,
                             sample=args.sample, plan_id=args.use_plan.resolve().parent.name if args.use_plan else None)
         workflow.provider = LocalModel(args) if args.provider == "local" else CopilotModel(args, run_dir)
-        workflow.execute(args.plan_only, args.use_plan, resume=args.resume)
+        workflow.execute(args.plan_only, args.use_plan, resume=args.resume, resume_repairs=args.resume_repairs)
         if args.plan_only:
             remember(run_dir, inputs, batch=False)
         return 0

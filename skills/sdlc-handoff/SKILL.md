@@ -7,6 +7,8 @@ description: Prepare a verified SDLC run for local review or publish it through 
 
 Use `sdlc-status` first. Require a successful `report` with `evidence_checked: true` before submission. If proof is missing, inconsistent or from an older run without review evidence, explain the gap and stop before publishing.
 
+Use the review routing in `sdlc-status` for exact run IDs and commits. “I reviewed it, open a draft PR” authorizes submission when the destination is unambiguous. A readiness statement alone is a status update. Verify the intended Git project separately from the issue tracker, even when both use the same host. Never use the disposable candidate clone's local origin as the publication destination. Check the host for an existing review of this branch and commit before creating another. Return the matching link or report a mismatch. Prefer a draft when supported. If the requested review mode is unavailable, explain the limitation before changing visibility.
+
 For a batch submission, follow these steps independently for each authorized item. Use one review per verified branch and include all grouped issue identities. Keep blocked or unverified items unpublished. Check the PR host for conflicts when requested. Shared paths alone do not establish a conflict. Do not merge, rebase or resolve conflicts without explicit authorization. A changed commit needs fresh verification.
 
 1. Read `board.json`, `handoff.json`, the final `review-N.json`, and `proof-N/results.json` from the operator-selected run. Require `ready_for_human_review`, a passing review, and every configured check at exit code zero. Confirm the board's candidate and the proof commit match `verified_commit`.

@@ -7,8 +7,11 @@ from .protocol import edits
 
 
 def validate_config(config):
-    fields(config, ("contract",), ("mutations",))
+    fields(config, ("contract",), ("mutations", "input_chars", "expected_chars"))
     string(config["contract"], 6000)
+    for key in ("input_chars", "expected_chars"):
+        if key in config and not string(config[key], 500).isprintable():
+            raise Blocked(f"Use printable characters in {key}")
     mutations = config.get("mutations", [])
     if not isinstance(mutations, list) or len(mutations) > 6:
         raise Blocked("Use up to six QA mutations")
@@ -31,7 +34,7 @@ def validate_config(config):
             raise Blocked("Mutation criterion must be a positive number")
 
 
-def validate_cases(response, count):
+def validate_cases(response, count, config=None):
     fields(response, ("cases",))
     cases = response["cases"]
     if not isinstance(cases, list) or not 1 <= len(cases) <= 32:
@@ -48,6 +51,9 @@ def validate_cases(response, count):
         for key in ("input", "expected"):
             if not string(case[key], 500).isprintable():
                 raise Blocked("QA input and expected output must each be a single printable line")
+            allowed = (config or {}).get(key + "_chars")
+            if allowed is not None and not set(case[key]).issubset(allowed):
+                raise Blocked(f"QA case {name} must use only these characters in {key}: {allowed!r}")
         if case["input"] in inputs:
             raise Blocked("Each QA case must use a different input")
         inputs.add(case["input"])

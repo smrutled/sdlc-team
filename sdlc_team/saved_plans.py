@@ -29,6 +29,7 @@ def capture(args):
     for key in _FILES:
         inputs[key] = [str(path.absolute()) for path in getattr(args, key) or []]
     inputs["settings_hash"] = digest(args.settings) if args.settings else None
+    inputs["worker_skills"] = args.worker_skills
     return inputs
 
 
@@ -71,8 +72,13 @@ def restore(request, args):
     if (manifest.resolve() != manifest or digest(manifest) != record["manifest"]
             or digest(manifest.with_suffix(".md")) != record["summary"]):
         raise Blocked("Saved plan or summary changed. Review a fresh plan")
+    if record["batch"] and not read_json(manifest).get("plans"):
+        raise Blocked("Planning was blocked for every item. Review the questions in batch.md and plan again")
     inputs = record["inputs"]
-    fields(inputs, (*_PATHS, *_FILES, *_LIMITS, *_MODELS, "settings_hash", "root"))
+    fields(inputs, (*_PATHS, *_FILES, *_LIMITS, *_MODELS, "settings_hash", "root"), ("worker_skills",))
+    args.worker_skills = inputs.get("worker_skills", False)
+    if type(args.worker_skills) is not bool:
+        raise Blocked("Invalid worker skill setting")
 
     def local_path(value):
         result = Path(string(value))
@@ -106,7 +112,7 @@ def restore(request, args):
         raise Blocked("Setup settings changed since planning. Review a fresh plan")
     args.provider = "copilot"
     args.runs, args.use_plan, args.only = root, manifest, request.only
-    for key in ("teams", "builds"):
+    for key in ("teams", "builds", "repairs"):
         if getattr(request, key) is not None:
             setattr(args, key, getattr(request, key))
     return args

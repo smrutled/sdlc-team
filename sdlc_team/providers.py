@@ -374,10 +374,12 @@ class CopilotModel:
         self.timeout = args.model_timeout
         self.command = [str(Path(executable).resolve()), "--silent", "--output-format=json", "--no-color", "--no-auto-update",
                         "--no-ask-user", "--no-custom-instructions", "--disable-builtin-mcps",
-                        "--disable-mcp-server=computer-use", "--available-tools=glob", "--available-tools=skill",
+                        "--disable-mcp-server=computer-use", "--available-tools=glob",
                         "--deny-tool=read",
                         "--deny-tool=write", "--deny-tool=shell", "--deny-tool=url", "--deny-tool=memory",
                         "--sync-session=off"]
+        self.worker_skills = getattr(args, "worker_skills", False)
+        self.command.append("--available-tools=skill" if self.worker_skills else "--deny-tool=skill")
 
     def complete(self, role, payload, *, model=None, reasoning_effort=None):
         requested = model or self.model
@@ -404,7 +406,10 @@ class CopilotModel:
                         if event_type == "session.error" and isinstance(data.get("message"), str)]
             detail = (messages[-1] if messages else result.stderr.strip())[-1800:]
             raise Blocked(f"Copilot CLI exited {result.returncode}. {detail}".rstrip())
-        return copilot_completion(result.stdout, requested)
+        response = copilot_completion(result.stdout, requested)
+        if response.skills and not self.worker_skills:
+            raise Blocked("Copilot reported a skill call while worker skills were disabled")
+        return response
 
 
 def find_copilot(command="copilot"):

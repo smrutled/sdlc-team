@@ -168,11 +168,24 @@ class OnboardingTests(unittest.TestCase):
             env = run.call_args.kwargs["env"]
             self.assertIn("sdlc-team:sdlc-intake", args)
             self.assertIn("--sync-session=off", args)
+            self.assertNotIn("--add-dir", args)
             self.assertEqual(env["COPILOT_ALLOW_ALL"], "false")
             self.assertNotIn("COPILOT_PROVIDER", env)
             self.assertEqual(env["COPILOT_SKILLS_DIRS"], "approved-skills")
             self.assertEqual(env["SDLC_TEAM_SETTINGS"], str(self.settings))
             self.assertEqual(os.environ["COPILOT_ALLOW_ALL"], "true")
+
+    def test_chat_grants_project_trust_only_for_explicit_saved_checkout(self):
+        self.settings.parent.mkdir(exist_ok=True)
+        write_json(self.settings, {"provider": "copilot", "repo": str(self.root)})
+        with (patch("sdlc_team.setup_wizard.find_copilot", return_value="copilot.exe"),
+              patch("sdlc_team.setup_wizard.project_root", return_value=self.root),
+              patch("sdlc_team.setup_wizard.subprocess.run") as run):
+            start_chat(self.settings)
+            self.assertNotIn("--add-dir", run.call_args.args[0])
+            start_chat(self.settings, trust_project=True)
+            self.assertEqual(run.call_args.args[0][-2:], ["--add-dir", str(self.root)])
+            self.assertNotIn("--allow-all", run.call_args.args[0])
 
     def test_data_root_is_per_user_and_shared_by_setup_run_and_recent(self):
         self.assertEqual(self.settings.parent, default_runs().parent)

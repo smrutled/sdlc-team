@@ -155,19 +155,24 @@ def _folders(root):
     if not root.exists():
         return
     for folder in root.iterdir():
-        if folder.is_symlink() or folder.is_junction() or not folder.is_dir():
+        try:
+            if folder.name == ".inputs" or folder.is_symlink() or folder.is_junction() or not folder.is_dir():
+                continue
+            if (folder / "board.json").is_file():
+                yield folder
+            else:
+                for child in folder.iterdir():
+                    if (not child.is_symlink() and not child.is_junction() and child.is_dir()
+                            and (child / "board.json").is_file()):
+                        yield child
+        except OSError:
+            # A concurrent board replacement can briefly deny access on Windows.
             continue
-        if (folder / "board.json").is_file():
-            yield folder
-        else:
-            for child in folder.iterdir():
-                if (not child.is_symlink() and not child.is_junction() and child.is_dir()
-                        and (child / "board.json").is_file()):
-                    yield child
 
 
-def snapshot(root, selected="", *, recheck=False):
+def snapshot(root, selected="", *, recheck=False, changes=False):
     """Only accept an opaque identifier obtained from the current runs directory."""
+    recheck = recheck or changes
     records = []
     skipped = 0
     for folder in _folders(root):
@@ -198,9 +203,14 @@ def snapshot(root, selected="", *, recheck=False):
                 if recheck:
                     if board["status"] != "ready_for_human_review":
                         raise Blocked("This run has no completed handoff")
-                    report = run_report(folder)
-                    return {"verified": report["evidence_checked"] is True, "candidate": report["candidate"][:12],
-                            "unreported": _strings(report.get("declared_test_names", {}).get("absent_from_ctest_reports"))}
+                    report = run_report(folder, include_diff=True) if changes else run_report(folder)
+                    if report["evidence_checked"] is not True or report["candidate"] != board["candidate"]:
+                        return {"verified": False}
+                    result = {"verified": True, "candidate": report["candidate"][:12], "commit": report["candidate"],
+                              "unreported": _strings(report.get("declared_test_names", {}).get("absent_from_ctest_reports"))}
+                    if changes:
+                        result["diff"] = report["diff"]
+                    return result
                 detail = {**row, **_details(folder, board)}
                 detail["plan"] = _plan_preview(root, folder, board)
                 if row["batch"]:
@@ -303,9 +313,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, MIME[route], self.server.assets[route])
         if route == "events" and self.headers.get("Accept") == "text/event-stream":
             return self.events()
-        if re.fullmatch(r"state|(?:state|evidence)/[0-9a-f]{24}", route):
+        if re.fullmatch(r"state|(?:state|evidence|changes)/[0-9a-f]{24}", route):
             try:
-                data = snapshot(self.server.root, route.partition("/")[2], recheck=route.startswith("evidence/"))
+                endpoint, _, key = route.partition("/")
+                data = snapshot(self.server.root, key, recheck=endpoint == "evidence", changes=endpoint == "changes")
                 body = json.dumps(data, allow_nan=False).encode()
             except BAD_DATA:
                 return self.respond(503, "text/plain", b"Cannot read run data")
@@ -335,14 +346,20 @@ class Dashboard(ThreadingHTTPServer):
                     try:
                         state = (folder / "board.json").stat()
                         stamps[folder] = (state.st_mtime_ns, state.st_size, state.st_ino)
-                    except FileNotFoundError:
+                    except OSError:
                         continue
                 inputs = self.root / ".inputs"
-                if inputs.is_dir():
+                try:
                     stamps[inputs] = inputs.stat().st_mtime_ns
+                except OSError:
+                    pass
                 self._revision = stamps
                 self._next_scan = monotonic() + 0.5
             return self._revision
+
+    def shutdown(self):
+        self.closed.set()
+        super().shutdown()
 
     def server_close(self):
         self.closed.set()

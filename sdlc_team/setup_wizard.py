@@ -277,8 +277,16 @@ def show_next_steps(client, settings_path):
     print(f"Use SDLC Team to plan sample ticket DEMO-12 {settings}. Show me the plan first.")
 
 
-def start_chat(settings_path):
+def start_chat(settings_path, *, trust_project=False):
     values = read_settings(settings_path) if settings_path.is_file() else {}
+    trust = []
+    if trust_project:
+        if not values.get("repo"):
+            raise Blocked("Save a trusted project in Setup SDLC Team before using --trust-saved-project")
+        repo = Path(values["repo"]).resolve()
+        if not repo.is_dir() or repo == Path(repo.anchor) or repo == Path.home().resolve() or project_root(repo) != repo:
+            raise Blocked("Trust requires the saved project's Git root")
+        trust = ["--add-dir", str(repo)]
     if not shutil.which("git"):
         raise Blocked("[FIX GIT] Install Git or ask IT for access, then reopen Start SDLC Team.")
     executable = find_copilot(os.getenv("COPILOT_EXE") or values.get("copilot_exe", "copilot"))
@@ -289,7 +297,7 @@ def start_chat(settings_path):
         env = copilot_subscription_env(Path(temp))
         env.update(SDLC_TEAM_HOME=str(TOOLKIT_ROOT), SDLC_TEAM_SETTINGS=str(settings_path.resolve()))
         return subprocess.run([executable, "--plugin-dir", str(TOOLKIT_ROOT), "--agent", "sdlc-team:sdlc-intake",
-                               "--no-auto-update", "--sync-session=off"], cwd=TOOLKIT_ROOT, env=env,
+                               "--no-auto-update", "--sync-session=off", *trust], cwd=TOOLKIT_ROOT, env=env,
                               check=False).returncode
 
 

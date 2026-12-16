@@ -38,8 +38,13 @@ def plan_overview(plan):
 
 
 def _matching_runs(root, issue, source):
-    # Only inspect run directories and one level of named run groups.
+    # Older chats sometimes used a named child as their runs root. Only look
+    # one level down, in local runner stores, and never load their input records here.
     files = [*root.glob("*/board.json"), *root.glob("*/*/board.json")]
+    for index in root.glob("*/.inputs"):
+        if (index.is_dir() and index.resolve() == index.absolute()
+                and not (index.parent / ".git").exists()):
+            files.extend(index.parent.glob("????????-??????-????????/*/board.json"))
     # A plan and its execution may start in the same second with unrelated random IDs.
     dated = []
     for path in files:
@@ -65,9 +70,12 @@ def _matching_runs(root, issue, source):
         yield path.parent, board
 
 
-def recent_runs(root, issue=None, source=None):
+def recent_runs(root, issue=None, source=None, *, commit=None, run_id=None):
     rows = []
     for folder, board in _matching_runs(root, issue, source):
+        if ((commit is not None and board.get("candidate") != commit)
+                or (run_id is not None and folder.name != run_id)):
+            continue
         rows.append({"run": str(folder), "ticket_id": board.get("ticket_id"), "ticket_source": board.get("ticket_source"),
                      **{k: board[k] for k in ("batch", "issues", "plan_id") if k in board},
                      "sample": board.get("sample"), "project": board.get("project"), "goal": board.get("goal"),
@@ -109,21 +117,27 @@ def saved_plans(root, issue=None, source=None, plan_id=None):
         directory = folder.parent if batch else folder
         if plan_id and directory.name != plan_id:
             continue
-        if directory not in groups and len(groups) >= 15:
-            continue
         if directory not in groups:
-            inputs = root / ".inputs" / (directory.name + ".local.json")
+            store = directory.parent
+            inputs = store / ".inputs" / (directory.name + ".local.json")
             groups[directory] = {
                 "plan_id": directory.name, "directory": str(directory), "project": board.get("project"),
                 "base": board.get("base"), "sample": board.get("sample"),
-                "saved_inputs": directory.parent == root and inputs.is_file(), "items": [],
+                "runs_root": str(store), "saved_inputs": inputs.is_file() and inputs.resolve() == inputs.absolute(),
+                "items": [],
             }
         group = groups[directory]
         group["items"].append({"number": number, "run": str(folder), "status": board["status"],
                                "issues": board.get("issues", [{"ticket_id": board.get("ticket_id"),
                                           "ticket_source": board.get("ticket_source"), "title": board.get("goal")}]),
                                "overlaps": batch.get("overlaps", [])})
-    for group in groups.values():
+    # Fully blocked attempts remain available by ID without crowding out viable plans.
+    def has_plan(group):
+        return any(item["status"] == "planned" for item in group["items"])
+
+    recent = sorted(groups.values(), key=lambda group: not has_plan(group))[:15]
+    for group in recent:
+        group["has_plan"] = has_plan(group)
         group["items"].sort(key=lambda item: item["number"] or 0)
         for item in group["items"]:
             item["latest_execution"] = latest.get((group["plan_id"], item["number"]))
@@ -133,7 +147,7 @@ def saved_plans(root, issue=None, source=None, plan_id=None):
                 if _same_plan(Path(item["run"]), other):
                     item["matching_execution"] = {"run": str(other), "status": status}
                     break
-    return list(groups.values())
+    return recent
 
 
 def _proof(root, number, record, commit, checks, previous, *, cases=None, mutant=False):
@@ -199,7 +213,7 @@ def _mutations(root, attempt, record, snapshot, checks, cases):
             raise Blocked(f"Mutation detection unsupported for {mutation['name']}")
 
 
-def check_ready_evidence(root, board):
+def check_ready_evidence(root, board, *, include_diff=False):
     check_plan_files(root, board)
     plan = read_json(root / "plan.json")
     job = plan["job"]
@@ -238,7 +252,7 @@ def check_ready_evidence(root, board):
         _proof(root, 0, board["baseline"], base, checks[:baseline], previous)
     cases = None
     if "qa" in checks[-1]:
-        cases = qa.validate_cases({"cases": plan["qa_cases"]}, len(job["acceptance"]))
+        cases = qa.validate_cases({"cases": plan["qa_cases"]}, len(job["acceptance"]), checks[-1]["qa"])
     elif "qa_cases" in plan or "mutations" in last or any("qa_results" in c for c in last["checks"]):
         raise Blocked("Independent QA evidence without an approved probe")
     _proof(root, number, last, candidate, checks, previous, cases=cases)
@@ -246,6 +260,8 @@ def check_ready_evidence(root, board):
     if verdict["verdict"] != "pass":
         raise Blocked("Final review did not pass")
     limits = validate_limits(job.get("limits"))
+    if len(patch) > limits["max_diff_bytes"]:
+        raise Blocked("Saved diff exceeds the approved review limit")
     snapshot = Snapshot(repo, max_file=limits["max_file_bytes"])
     if cases:
         _mutations(root, number, last, snapshot, checks, cases)
@@ -257,6 +273,9 @@ def check_ready_evidence(root, board):
     changed = git(repo, "diff", "--name-only", "-z", base, candidate).decode("utf-8").split("\0")
     result = {"changed_files": [name for name in changed if name], "reviewer_assessments": verdict["coverage"],
               "criteria": job["acceptance"], "qa_cases": cases, "evidence_checked": True}
+    if include_diff:
+        # Use the exact bytes already compared to Git. Never reopen a path supplied by a client.
+        result["diff"] = patch.decode("utf-8", "replace")
     related = related_test_names(plan.get("repository", {}).get("build_map", {}))
     if related:
         passed = {name for config, check in zip(checks, last["checks"]) if "ctest" in config
@@ -268,7 +287,7 @@ def check_ready_evidence(root, board):
     return result
 
 
-def run_report(root):
+def run_report(root, *, include_diff=False):
     board = read_json(root / "board.json")
     try:
         result = {key: board[key] for key in ("status", "base", "candidate", "tickets")}
@@ -283,6 +302,7 @@ def run_report(root):
             result["outcome"] = ("Plan only. No implementation, baseline, build or tests ran in this run. "
                                  "Every listed test or fault is a requirement. No bug has been reproduced here.")
         for key in ("error", "questions", "baseline", "project", "goal", "sample", "batch", "issues", "plan_id",
+                    "restored_repair",
                     "provider", "model", "role_models", "role_reasoning_effort"):
             if key in board:
                 result[key] = board[key]
@@ -297,7 +317,7 @@ def run_report(root):
                 result["qa_cases"] = plan["qa_cases"]
                 result["planned_mutations"] = [m["name"] for m in plan["job"]["checks"][-1]["qa"].get("mutations", [])]
         if board["status"] == "ready_for_human_review":
-            result.update(check_ready_evidence(root, board))
+            result.update(check_ready_evidence(root, board, include_diff=include_diff))
         return result
     except (KeyError, TypeError, AttributeError, IndexError, ValueError, OSError) as error:
         raise Blocked(f"Incomplete or unreadable run evidence. {error}") from error

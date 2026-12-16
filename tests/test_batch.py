@@ -87,13 +87,19 @@ class BatchTests(unittest.TestCase):
             return Team(directory, self.barrier, self.fail)
         self.enterContext(patch("sdlc_team.__main__.CopilotModel", side_effect=provider))
 
-    def test_worker_keeps_personal_skills_without_granting_shell_or_file_access(self):
+    def test_worker_requires_opt_in_for_skills_and_keeps_shell_and_file_access_denied(self):
         args = Namespace(copilot_exe="copilot.exe", model="auto", copilot_home=None, model_timeout=60)
         home = str(self.root / ".copilot")
         extra = str(self.root / "extra skills")
         with (patch.object(os, "environ", {**os.environ, "COPILOT_HOME": home, "COPILOT_SKILLS_DIRS": extra}),
               patch("sdlc_team.providers.find_copilot", return_value=args.copilot_exe)):
             provider = CopilotModel(args, self.root)
+            self.assertIn("--deny-tool=skill", provider.command)
+            self.assertNotIn("--available-tools=skill", provider.command)
+            args.worker_skills = True
+            extra_dir = self.root / "opt-in"
+            extra_dir.mkdir()
+            provider = CopilotModel(args, extra_dir)
         self.assertEqual(provider.env["COPILOT_HOME"], home)
         self.assertEqual(provider.env["COPILOT_SKILLS_DIRS"], extra)
         self.assertIn("--available-tools=skill", provider.command)
@@ -128,6 +134,29 @@ class BatchTests(unittest.TestCase):
         self.assertIn("common.cpp", self.output)
         self.assertNotIn("Item 1", self.output)
         self.assertEqual(len(self.calls), 2)
+
+    def test_recover_nested_plan_and_prefer_it_to_newer_blocked_attempt(self):
+        root = self.runs
+        self.runs = root / "project-runs"
+        earlier = self.invoke("--worker-skills")
+        self.runs = root
+        self.fail = ("plan", 1)
+        write_json(self.input, [issue(1)])
+        blocked = self.invoke(code=2)
+        write_json(self.input, [issue(1), issue(2)])
+        viable, failed = saved_plans(root)
+        self.assertEqual(viable["plan_id"], earlier.name)
+        self.assertEqual(viable["runs_root"], str(earlier.parent))
+        self.assertTrue(viable["saved_inputs"])
+        self.assertFalse(failed["has_plan"])
+        self.assertIsNone(self.command("execute", blocked.name, "--check", code=2))
+        self.assertIn("Planning was blocked", self.output)
+        self.runs = earlier.parent
+        self.fail = None
+        self.assertIsNone(self.command("execute", earlier.name, "--repairs", 7, code=2))
+        self.command("execute", earlier.name, "--only", 1, "--repairs", 3)
+        self.assertEqual(self.options[-1].repairs, 3)
+        self.assertTrue(self.options[-1].worker_skills)
 
     def test_fresh_chat_restores_inputs_and_links_selected_results_to_original_plan(self):
         settings = self.root / "settings.json"
@@ -326,6 +355,17 @@ class BatchTests(unittest.TestCase):
         self.assertEqual({r["batch"]["team"] for r in rows}, {1, 2})
         self.assertEqual(len({r["branch"] for r in rows}), 2)
         self.assertEqual(len({r["candidate"] for r in rows}), 2)
+        monitor = snapshot(self.runs)
+        for peer in monitor["selected"]["peers"]:
+            review = snapshot(self.runs, peer["id"], changes=True)
+            number = peer["batch"]["number"]
+            self.assertTrue(review["verified"])
+            self.assertEqual(review["commit"], rows[number-1]["candidate"])
+            self.assertIn(f"return {number};", review["diff"])
+            self.command("recent", "--commit", review["commit"], "--run-id", peer["run"])
+            self.assertEqual([r["run"] for r in json.loads(self.output)], [rows[number-1]["run"]])
+            other = Path(rows[2-number]["run"])
+            self.assertFalse(recent_runs(self.runs, commit=review["commit"], run_id=other.name))
         for number, row in enumerate(rows, 1):
             run = Path(row["run"])
             self.assertTrue((run / "candidate/.git").is_file())
@@ -337,6 +377,8 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(head(self.repo), self.original)
         self.assertEqual(git(self.repo, "status", "--porcelain"), b"")
         self.assertEqual(git(self.repo, "worktree", "list", "--porcelain").count(b"worktree "), 1)
+        (Path(monitor["selected"]["folder"]) / "candidate.diff").write_text("substituted")
+        self.assertEqual(snapshot(self.runs, monitor["selected"]["id"], changes=True), {"verified": False})
 
     def test_input_guards_do_not_execute_or_drop_records(self):
         for opts in (["--teams", 0], ["--builds", 17], ["--only", 1], ["--batch", self.input]):

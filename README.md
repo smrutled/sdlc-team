@@ -71,9 +71,18 @@ Select a saved plan and click **Copy review request**. Paste the message into Co
 
 Click **Active**, **Blocked** or **Shared files** to narrow a batch. Larger batches also have a search box for tickets, teams and shared files. **View run** takes you from a planned item to its latest linked execution. Expand **Activity** to see when the team picked up work, started checks, received feedback or stopped.
 
-Check **Assignments** to see who's working or blocked. In **Verification**, compare the baseline with each attempt and copy the path to a failing log. **Handoff recorded** means the runner saved a result. Click **Recheck evidence** to validate the saved files before human review. This does not rerun tests.
+Check **Assignments** to see who's working or blocked. In **Verification**, compare the baseline with each attempt and copy the path to a failing log. **Recheck evidence** validates the saved files without rerunning tests.
 
 Close the dashboard terminal to stop it. [Local access and custom run folders](docs/runner.md#local-dashboard)
+
+## Ready for your review
+
+Use one SDLC Team chat to coordinate several branches. Click **Review changes** on a completed run. The dashboard checks the saved evidence and shows the diff for that commit.
+
+- **Want a change?** Select a diff line number, write your comment and click **Copy feedback**. Paste it into the same Copilot chat. The message identifies the exact run, commit and diff line. Closing the tab discards unsent notes.
+- **Happy with the change?** Click **Copy draft PR request** and paste the message into Copilot. Name the destination if needed. For example, “I reviewed APP-42. Open a draft pull request against main in our app repository. Leave it unmerged.”
+
+Copying a message does not send it. Each item has its own review. A ticket's tracker and the Git host can be different systems. If two teams changed the same file, check the combined result again before merging.
 
 ## Use your own project
 
