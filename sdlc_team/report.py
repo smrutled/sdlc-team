@@ -35,7 +35,8 @@ def plan_overview(plan):
                        "must_fail_before_changes": tests.get("baseline_failures", [])})
     return {"goal": job["goal"], "criteria": job["acceptance"], "checks": checks,
             **({"repository": plan["repository"]} if "repository" in plan else {}),
-            "tasks": [{k: task[k] for k in ("id", "role", "title", "depends_on", "write", "covers") if k in task}
+            "tasks": [{k: task[k] for k in ("id", "role", "title", "depends_on", "write", "covers",
+                                           "test_value", "verification_gap") if k in task}
                       for task in plan["tasks"]]}
 
 
@@ -228,6 +229,8 @@ def check_ready_evidence(root, board, *, include_diff=False):
     check_plan_files(root, board)
     plan = read_json(root / "plan.json")
     job = plan["job"]
+    if board.get("verification_gaps", []) != [t["verification_gap"] for t in plan["tasks"] if "verification_gap" in t]:
+        raise Blocked("Verification gaps differ from the approved plan")
     handoff = read_json(root / "handoff.json")
     repo = root / "candidate"
     base, candidate = board["base"], board["candidate"]
@@ -317,7 +320,7 @@ def run_report(root, *, include_diff=False):
             result["outcome"] = ("Plan only. No implementation, baseline, build or tests ran in this run. "
                                  "Every listed test or fault is a requirement. No bug has been reproduced here.")
         for key in ("error", "questions", "baseline", "project", "goal", "sample", "batch", "issues", "plan_id",
-                    "restored_repair", "combination",
+                    "restored_repair", "combination", "verification_gaps",
                     "provider", "model", "role_models", "role_reasoning_effort"):
             if key in board:
                 result[key] = board[key]

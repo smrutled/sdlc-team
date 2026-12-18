@@ -157,6 +157,7 @@ def _details(folder, board):
               and type(event.get("at")) is int and 0 < event["at"] < 10**14]
     return {"folder": str(folder), "rounds": rounds, "tickets": tickets, "activity": events,
             "sessions": summaries(folder, board),
+            "verification_gaps": [_text(gap, 8400) for gap in board.get("verification_gaps", [])[:12]],
             "combined": sources,
             "started": board.get("started_at") if type(board.get("started_at")) is int else None,
             "branch": _text(board.get("branch")),

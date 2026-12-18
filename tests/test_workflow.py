@@ -10,7 +10,7 @@ from sdlc_team.common import Blocked, read_json, repo_path, write_json
 from sdlc_team.dashboard import snapshot
 from sdlc_team.delivery import record_merge
 from sdlc_team.job import load_job
-from sdlc_team.protocol import edits, plan_tasks
+from sdlc_team.protocol import check_test_edits, edits, plan_tasks
 from sdlc_team.providers import Completion, TruncatedReply
 from sdlc_team.report import recent_runs, run_report
 from sdlc_team.repository import Snapshot, git, head
@@ -472,6 +472,93 @@ class WorkflowTests(unittest.TestCase):
         workflow.job["documents"] = {"spec.md": "An operator-supplied spec"}
         workflow.execute()
         self.assertEqual(workflow.board["status"], "ready_for_human_review")
+
+    def test_test_edits_need_a_reason_in_fresh_plans_but_production_only_fixes_do_not(self):
+        snapshot = Snapshot(self.repo)
+        for path in ("tests/refresh.cpp", "RefreshTests.cs", "test_refresh.py", "refresh.spec.ts"):
+            task = ticket("guard", path)
+            response = {"tasks": [task]}
+            with self.subTest(path=path), self.assertRaisesRegex(Blocked, "test_value"):
+                plan_tasks(response, snapshot, [], criteria_count=1, new_plan=True)
+            self.assertEqual(plan_tasks(response, snapshot, [], criteria_count=1), [task])
+            task["test_value"] = {"exercise": "Refresh with a missing label", "failure": "Old title gets erased",
+                                  "expected": "Existing title remains, as promised by the API contract"}
+            self.assertEqual(plan_tasks(response, snapshot, [], criteria_count=1, new_plan=True), [task])
+            task["test_value"]["failure"] = task["test_value"]["expected"]
+            with self.assertRaisesRegex(Blocked, "distinct production behavior"):
+                plan_tasks(response, snapshot, [], criteria_count=1, new_plan=True)
+        task = ticket("guard", "src/refresh.cpp")
+        self.assertEqual(plan_tasks({"tasks": [task]}, snapshot, [], criteria_count=1, new_plan=True), [task])
+
+    def test_reject_new_source_search_tests_and_allow_real_fixture_reads(self):
+        for path, text in (
+            ("tests/label.cpp", 'std::ifstream in("../src/dll.cpp"); CHECK(src.find("if (label") != npos);'),
+            ("LabelTests.cs", 'var s = File.ReadAllText("Format.cs"); Assert.Contains("if (x", s);'),
+            ("test_label.py", 's = Path("Format.cpp").read_text()\nassert "if (x" in s'),
+        ):
+            with self.subTest(path=path), self.assertRaisesRegex(Blocked, "source text"):
+                check_test_edits({}, {path: text})
+            check_test_edits({path: text}, {path: text + "\n// unrelated edit"})
+            check_test_edits({}, {path: text}, [path])
+        check_test_edits({}, {"tests/read.cpp": 'std::ifstream in("small.bin"); CHECK(parse(in).contains(1));'})
+        check_test_edits({}, {"tests/read.cpp": '#include "parser.hpp"\nCHECK(parse("x").contains(1));'})
+        check_test_edits({}, {"src/index.cpp": 'std::ifstream in("input.cpp"); return src.find("char");'})
+
+    def test_source_inspection_is_a_profile_decision_and_drafts_retry_before_commit(self):
+        path = "tests/status.cpp"
+        profile = self.root / "project.json"
+        plan = self.workflow("source-scan")
+        write_json(profile, {"checks": plan.job["checks"], "source_input_tests": [path]})
+        request = self.root / "job.json"
+        write_json(request, {"goal": "Verify parser", "acceptance": ["Accepts a C++ fixture"]})
+        self.assertEqual(load_job(request, project_profile=profile)["source_input_tests"], [path])
+        write_json(request, {**read_json(request), "source_input_tests": [path]})
+        with self.assertRaises(Blocked):
+            load_job(request, project_profile=profile)
+
+        class SearchSource:
+            def complete(self, role, payload):
+                return json.dumps({"summary": "Test", "edits": [{"op": "create", "path": path,
+                    "text": 'std::ifstream in("status.cpp"); CHECK(body.find("guard") != npos);'}]})
+
+        plan.provider = SearchSource()
+        with self.assertRaisesRegex(Blocked, "source text"):
+            plan.draft(ticket("guard", path), {path: None}, {}, None)
+        self.assertFalse((plan.run_dir / "work-guard.receipt.json").exists())
+
+    def test_legacy_verification_gap_and_curated_notes_survive_review(self):
+        gap = "No host fixture exercises a missing label. Verify the existing title in the host."
+        notes = "Keep the existing interface. Use the host to check title changes."
+        seen = []
+
+        class LegacyModel(ScriptedModel):
+            def complete(self, role, payload):
+                data = json.loads(payload)
+                reply = json.loads(super().complete(role, payload))
+                if role.startswith("You are CHIEF"):
+                    reply["tasks"][0]["verification_gap"] = gap
+                if role.startswith("You are FEATURE_DEV"):
+                    seen.append(data["project_notes"])
+                return json.dumps(reply)
+
+        plan = self.workflow("notes-plan", LegacyModel(True))
+        plan.job["documents"] = {"SDLC-NOTES.md": notes}
+        plan.execute(plan_only=True)
+        self.assertIn(gap, (plan.run_dir / "plan.md").read_text(encoding="utf-8"))
+        run = self.workflow("notes-run", LegacyModel(True))
+        run.job["documents"] = {"SDLC-NOTES.md": notes}
+        run.execute(previous=plan.run_dir / "plan.json")
+        self.assertEqual(seen, [notes, notes])
+        report = run_report(run.run_dir)
+        self.assertTrue(report["evidence_checked"])
+        self.assertEqual(report["verification_gaps"], [gap])
+        self.assertIn(gap, (run.run_dir / "handoff.md").read_text(encoding="utf-8"))
+        self.assertEqual(snapshot(self.root)["selected"]["verification_gaps"], [gap])
+        self.assertNotIn(notes, json.dumps(snapshot(self.root)))
+        run.board.pop("verification_gaps")
+        run.save()
+        with self.assertRaisesRegex(Blocked, "Verification gaps differ"):
+            run_report(run.run_dir)
 
     def test_invalid_edit_is_rejected_before_applying(self):
         original = {"safe.py": "x = 1\n"}

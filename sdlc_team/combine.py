@@ -75,7 +75,7 @@ def prepare(args, paths, repo, root, execution):
                 or item.get("phase") != "execute" or report.get("plan_id") != plan_id
                 or actual["job"] != job_for_plan(jobs[number])
                 or any(job.get(k) != jobs[number].get(k) for k in ("checks", "focus", "write_paths",
-                       "vs_dev_env", "documents", "limits", "git_lfs", "target_branch"))
+                       "vs_dev_env", "documents", "limits", "git_lfs", "target_branch", "source_input_tests"))
                 or actual.get("job_hash") != fingerprint(jobs[number])
                 or any(actual.get(k) != original.get(k) for k in ("tasks", "qa_cases"))):
             raise Blocked(f"Item {number} must be an unmerged, verified execution of its approved plan")
@@ -89,6 +89,8 @@ def prepare(args, paths, repo, root, execution):
                       "depends_on": [tasks[-1]["id"]] if tasks else [], "read": reads, "write": scope,
                       "acceptance": [f"Preserve the reviewed changes for item {number}"],
                       "covers": list(range(offset+1, offset+count+1))})
+        if report.get("verification_gaps"):
+            tasks[-1]["verification_gap"] = "\n".join(report["verification_gaps"])
         for case in actual.get("qa_cases", []):
             cases.append({**case, "id": f"item-{number}-{case['id']}", "criterion": case["criterion"] + offset})
         offset += count

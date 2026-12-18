@@ -123,6 +123,14 @@ Copying a message does not send it. Each item has its own review. A ticket's tra
 
 ## Use your own project
 
+For legacy code, tell the chief how the problem was found. For example,
+
+> This is a possible null dereference reported by our analyzer. Keep the DLL interface unchanged. Use the approved build and rescan if available. Only propose a new test if it exercises real behavior. Tell me what remains unverified.
+
+The plan explains the value of proposed test edits. A useful test can catch a regression even after a refactor. Searching for the text of an `if` statement cannot prove the pointer is safe. The team flags checks like that and keeps any planned verification gaps visible through handoff.
+
+For reusable project knowledge, use existing repository guidance or attach a short, team-approved [project brief](examples/SDLC-NOTES.md). A project owner can include it in the profile's `documents` list to reuse it across chats. This is opt-in and requires no background session analysis. [Project notes and test policy](docs/runner.md#project-notes-and-test-policy)
+
 You can keep your product open in a separate window. Paste its folder path in chat, or double-click **[Setup SDLC Team.cmd](Setup%20SDLC%20Team.cmd)** and choose **2** to remember one project. Select **Yes** for a test profile only if your project owner approved this version. It contains commands that can run on your computer. If unsure, press Enter to save just the folder for a new project. If a previously saved profile changes, have the owner check it before saving again.
 
 The team scans the committed project automatically before planning. To preview what it sees, try this in chat with your own folder and file.

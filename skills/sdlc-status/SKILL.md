@@ -39,6 +39,8 @@ When the operator asks for a second opinion, a parallel plan review or a critiqu
 
 ## Answer in chat
 
+Surface `verification_gaps` even on a passing review. Separate builds, static analysis and runtime tests. For a scanner ticket, report whether the specific finding was checked again on the candidate in the affected configuration. A clean exit alone does not establish that a rule ran, the original finding cleared or the program exercised the path. A proposed manual check is pending unless observed separately.
+
 For “what needs my attention?” reconcile the known tickets with `recent`, `plans` and the relevant `report` results. For an identified batch, use `batch-status` for all items. Show each ticket once with its latest linked execution. Omit other projects, sources and superseded attempts. Put blocked work, pending approvals, review requests and merged changes with different trees first. Include a next action in plain language when needed. If only a local receipt is available, give its `review_ref` and identify unverified host state. Do not recommend closing a ticket whose state is unknown. Leave the dashboard optional.
 
 For “what plans can I review?” use `python -m sdlc_team plans`. It lists up to 15 recent plan groups. Filter by `--issue` and `--source` when helpful. A ticket filter returns only matching items. Use `plans --id <plan-id>` for a complete batch or older plan. Show item numbers, ticket IDs, any grouping and the plan ID. Read the corresponding reports and link to the plan summaries. A review request never authorizes execution.

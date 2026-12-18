@@ -311,7 +311,7 @@ class Workflow:
                     snapshot.context(list(dict.fromkeys(required + tracked)))
                     return response
                 tasks = protocol.plan_tasks(response, snapshot, self.job["write_paths"], documents,
-                                            criteria_count=count)
+                                            criteria_count=count, new_plan=True)
                 guidance.check_reads(p for task in tasks for p in task["read"])
                 return {"tasks": tasks}
 
@@ -355,6 +355,8 @@ class Workflow:
         numbers = task.get("covers", range(1, len(criteria) + 1))
         requirements = [{"criterion": n, "text": criteria[n - 1]} for n in numbers]
         payload = {"ticket": task, "files": files, "documents": documents, "requirements": requirements}
+        if "SDLC-NOTES.md" in self.job.get("documents", {}) and "SDLC-NOTES.md" not in documents:
+            payload["project_notes"] = self.job["documents"]["SDLC-NOTES.md"]
         if required_outputs:
             payload["required_outputs"] = list(required_outputs)
         if task["id"] in self.ticket_guidance:
@@ -379,6 +381,7 @@ class Workflow:
 
         def validate(response):
             changes = protocol.edits(response, files, task["write"], max_file=max_file)
+            protocol.check_test_edits(files, changes, self.job.get("source_input_tests", ()))
             missing = [p for p in required_outputs if changes.get(p, files[p]) is None
                        or (files[p] is None and not changes[p].strip())]
             if missing:
@@ -540,8 +543,9 @@ class Workflow:
                     snapshot.context(list(dict.fromkeys([*current_files.keys(), *requested])), all_writes,
                                      reserved=reserved)
                     return {"read": requested}
-                return {"changes": protocol.edits(response, current_files, all_writes, max_file=max_file),
-                        "summary": response["summary"]}
+                changes = protocol.edits(response, current_files, all_writes, max_file=max_file)
+                protocol.check_test_edits(current_files, changes, self.job.get("source_input_tests", ()))
+                return {"changes": changes, "summary": response["summary"]}
 
             name = f"repair-{attempt}" if turn == 1 else f"repair-{attempt}-edits"
             result = self.ask("repair", name, current_payload, validate_repair, editor=True)
@@ -655,6 +659,7 @@ class Workflow:
         repaired = self._snapshot(prior, commit).context([], all_writes)
         changes = {p: repaired[p] for p in all_writes if repaired[p] != draft[p]}
         if changes:
+            protocol.check_test_edits(draft, changes, self.job.get("source_input_tests", ()))
             self.board["candidate"] = commit_changes(self.integration, changes, "Restore prior repair",
                                                      file_formats=original.file_formats, author=self.author)
         if self._tree() != checkpoint["tree"]:
@@ -727,6 +732,9 @@ class Workflow:
         self.board["plan_sha256"] = digest(self.run_dir / "plan.json")
         self.board["summary_sha256"] = digest(self.run_dir / "plan.md")
         self.board["planned_checks"] = [check["name"] for check in self.job["checks"]]
+        gaps = [t["verification_gap"] for t in tasks if "verification_gap" in t]
+        if gaps:
+            self.board["verification_gaps"] = gaps
         self.board["tickets"] = {task["id"]: {"state": "todo", "role": task["role"], "title": task["title"],
                                               "depends_on": task["depends_on"]}
                                  for task in tasks}
@@ -879,6 +887,11 @@ class Workflow:
                 dependencies = ", ".join(f"`{item}`" for item in task["depends_on"])
                 lines.append(f"  - Starts after {dependencies}.")
             lines.append("  - Proposed edit paths " + ", ".join(f"`{path}`" for path in task["write"]))
+            if value := task.get("test_value"):
+                lines.extend([f"  - Exercise {value['exercise']}", f"  - Should catch {value['failure']}",
+                              f"  - Expected result · {value['expected']}"])
+            if gap := task.get("verification_gap"):
+                lines.append(f"  - Verification gap · {gap}")
             scope = info["tickets"][task["id"]]
             for path, targets in scope["instructions"].items():
                 where = "all proposed edits" if targets == task["write"] else ", ".join(f"`{p}`" for p in targets)
@@ -907,6 +920,10 @@ class Workflow:
     def write_run_summary(self):
         board = self.board
         lines = [f"# {self.job['goal'].splitlines()[0]}", "", f"**Run status** `{board['status']}`", ""]
+        if board.get("verification_gaps"):
+            lines.extend(["## Verification gaps identified during planning", ""])
+            lines.extend(f"- {gap}" for gap in board["verification_gaps"])
+            lines.append("")
         if board.get("error"):
             lines.extend([board["error"], ""])
         lines.extend(["## Model selections", "", f"Default request `{board['model']}`.", ""])
@@ -1015,6 +1032,9 @@ class Workflow:
             failed = check.get("tests", {}).get("failed", [])
             if failed:
                 lines.append(f"- {', '.join(failed)} failed on the base and passed on the candidate.")
+        if self.board.get("verification_gaps"):
+            lines.extend(["", "## Verification gaps identified during planning", ""])
+            lines.extend(f"- {gap}" for gap in self.board["verification_gaps"])
         lines.extend(["", "## Git handoff", "", f"- Source branch `{self.branch}`", f"- Target branch {target}"])
         document = "\n".join(lines) + "\n"
         write_text(self.run_dir / "handoff.md", document)

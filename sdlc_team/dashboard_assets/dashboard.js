@@ -347,6 +347,8 @@ function intro(r) {
     div('meta',...r.combined.map(s=>code('Item '+s.number+' · '+s.candidate)))));
   if (r.batch?.overlaps.length) card.append(div('note warn','Shared files in the plans · '+r.batch.overlaps.join(', ')+'. Check for conflicts during PR review.'));
   if (r.status==='planned') card.append(planPanel(r));
+  if (r.verification_gaps.length) card.append(div('note warn',el('strong','','Verification gaps from the plan'),
+    ...r.verification_gaps.map(gap=>div('',gap))));
   if (idle(r)) card.append(div('note warn','No board update for over five minutes. The runner may still be busy or may have stopped.'));
   if (r.status==='blocked'||r.error||r.questions.length) {
     card.append(div('note bad',el('strong','',r.blocked_during?'Blocked during '+label(r.blocked_during).toLowerCase():'Run blocked'),

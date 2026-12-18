@@ -1,4 +1,5 @@
 import re
+from collections import Counter
 
 from .common import Blocked, fields, match_path, paths, string, strings
 from .repository import MAX_FILE
@@ -12,7 +13,39 @@ def overlap(left, right):
     return a == b or a.startswith(b + "/") or b.startswith(a + "/")
 
 
-def plan_tasks(response, snapshot, authorized, documents=(), *, criteria_count=None):
+def test_source(path):
+    # Conventional test sources only. Don't classify build scripts, data or test applications by substring.
+    parts = path.split("/")
+    stem, _, suffix = parts[-1].rpartition(".")
+    if suffix.lower() not in {"cpp", "cc", "cxx", "c", "cs", "py", "java", "js", "ts", "tsx", "go", "rs"}:
+        return False
+    return (any(part.lower() in ("tests", "test", "unittests", "unit_tests") for part in parts[:-1])
+            or bool(re.search(r"(^|[._-])(tests?|spec)([._-]|$)", stem, re.I))
+            or stem.endswith(("Test", "Tests", "Spec")) or bool(re.match(r"^Tests?[A-Z]", stem)))
+
+
+# Require multiple signals. An include, a path in a diagnostic or a fixture read alone is normal.
+_SOURCE = re.compile(r"""["'][^"'\r\n]*\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|cs|py|java|js|ts|tsx|go|rs)["']""", re.I)
+_READ = re.compile(r"\b(?:w?i?fstream|fopen(?:_s)?|open|read_text|read_bytes|readFileSync|readFile|readString|"
+                   r"ReadAll(?:Text|Lines|Bytes)(?:Async)?|ReadToEnd|StreamReader|ReadLines|Get-Content)\b", re.I)
+_SEARCH = re.compile(r"\b(?:find|strstr|wcsstr|contains|indexof|regex(?:_search|_match)?|includes|"
+                     r"matches|match|search|assertIn|assertNotIn|assert\b[^\n]{1,300}\bin|grep|Select-String)\b", re.I)
+
+
+def check_test_edits(original, changes, source_input_tests=()):
+    """Reject likely new source-text assertions without blocking unrelated edits in old suites."""
+    for path, text in changes.items():
+        if not text or not test_source(path) or path in source_input_tests:
+            continue
+        if not (_SOURCE.search(text) and _READ.search(text) and _SEARCH.search(text)):
+            continue
+        added = Counter(text.splitlines()) - Counter((original.get(path) or "").splitlines())
+        if any(_SOURCE.search(line) or _READ.search(line) or _SEARCH.search(line) for line in added):
+            raise Blocked(f"{path} appears to search implementation source text. Exercise the real behavior "
+                          "and assert an observable result. If no meaningful test fits, report the gap.")
+
+
+def plan_tasks(response, snapshot, authorized, documents=(), *, criteria_count=None, new_plan=False):
     fields(response, ("tasks",))
     tasks = response["tasks"]
     if not isinstance(tasks, list) or not 1 <= len(tasks) <= 12:
@@ -22,7 +55,7 @@ def plan_tasks(response, snapshot, authorized, documents=(), *, criteria_count=N
     covered = set()
     for task in tasks:
         fields(task, ("id", "role", "title", "acceptance", "depends_on", "read", "write"),
-               ("covers",) if criteria_count is not None else ())
+               ("covers", "test_value", "verification_gap") if criteria_count is not None else ())
         ticket = task["id"]
         if not isinstance(ticket, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,23}", ticket) or ticket in prior:
             raise Blocked(f"Ticket ID {str(ticket)[:60]!r} must be unique and use 1–24 lowercase letters, digits, "
@@ -40,6 +73,16 @@ def plan_tasks(response, snapshot, authorized, documents=(), *, criteria_count=N
             covered.update(covers)
         deps = strings(task["depends_on"], 12, 24, label=f"{ticket}.depends_on")
         read, write = paths(task["read"]), paths(task["write"])
+        if "test_value" in task:
+            value = task["test_value"]
+            fields(value, ("exercise", "failure", "expected"))
+            if len({string(v, 500).strip().casefold() for v in value.values()}) != 3:
+                raise Blocked("Describe distinct production behavior, failure and expected outcome")
+        elif new_plan and any(test_source(p) for p in write):
+            raise Blocked(f"{ticket} proposes a test edit. Explain test_value (exercise, failure, expected) "
+                          "or remove unnecessary test edits and describe any verification_gap")
+        if "verification_gap" in task:
+            string(task["verification_gap"], 700 if new_plan else 8400)
         if not criteria or not write or len(deps) != len(set(deps)) or any(dep not in prior for dep in deps):
             raise Blocked(f"{ticket} needs criteria, edit paths, and unique dependencies listed earlier in the plan")
         if authorized and any(not match_path(path, authorized) for path in write):

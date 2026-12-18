@@ -9,6 +9,7 @@ from .common import (
     is_glob_pattern,
     match_path,
     path_patterns,
+    paths,
     repo_path,
     read_json,
     string,
@@ -24,7 +25,8 @@ JOB_FIELDS = (
     "goal", "ticket_id", "ticket_source", "documents", "focus", "write_paths", "target_branch",
     "acceptance", "checks", "vs_dev_env", "limits", "git_lfs",
 )
-PROFILE_OPTIONAL = ("documents", "focus", "write_paths", "target_branch", "vs_dev_env", "limits", "git_lfs")
+PROFILE_OPTIONAL = ("documents", "focus", "write_paths", "target_branch", "vs_dev_env", "limits", "git_lfs",
+                    "source_input_tests")
 DEFAULT_LIMITS = {
     "max_file_bytes": DEFAULT_MAX_FILE,
     "max_context_chars": DEFAULT_MAX_CONTEXT,
@@ -209,6 +211,8 @@ def load_job(config_path, ticket_path=None, *, ticket_markdown=None, project_pro
         if "checks" in job:
             raise Blocked("Use the approved project profile or checks in the job file")
         job["checks"] = profile["checks"]
+        if "source_input_tests" in profile:
+            job["source_input_tests"] = paths(profile["source_input_tests"])
         approved = path_patterns(profile.get("write_paths", []))
         if approved:
             requested = path_patterns(job.get("write_paths", []))
