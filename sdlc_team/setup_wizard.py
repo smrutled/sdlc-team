@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 from .common import Blocked, write_json
 from .doctor import doctor, inspect_profile
-from .providers import copilot_models, copilot_subscription_env, find_copilot, local_base_url, local_model_ids
+from .providers import DEFAULT_MODEL, check_cli_settings, copilot_models, copilot_subscription_env, find_copilot, local_base_url, local_model_ids
 from .repository import project_root
 from .settings import TOOLKIT_ROOT, default_runs, default_settings, read_settings
 from .toolchain import discovered_tools
@@ -17,7 +17,7 @@ COPILOT_ROLE_CHOICES = (
     ("chief", "Planner", ("mai-code-2",)),
     ("feature-dev", "Feature developer", ("mai-code-2-flash",)),
     ("bug-hunter", "Bug fixer", ("mai-code-2",)),
-    ("misc", "Miscellaneous tasks", ("claude-haiku-5.5", "mai-code-2-flash")),
+    ("misc", "Miscellaneous tasks", ("mai-code-2-flash",)),
     ("checker", "Reviewer", ("gemini-4-neon", "mai-code-2")),
     ("repair", "Repair specialist", ("mai-code-2",)),
     ("qa", "Independent QA designer", ("gpt-6-luna", "mai-code-2")),
@@ -139,13 +139,13 @@ def configure_custom_copilot_models(executable, previous):
         print("Copilot CLI did not list any models you can pin. Check your sign-in and model access with /model.")
         return None
 
-    names = {"auto": "Copilot Auto", **catalog}
+    names = catalog
     models = [None, *names]
     model_numbers = {model: number for number, model in enumerate(models)}
     print("\nAvailable Copilot models")
     for number, model in enumerate(names, 1):
         print(f"  {number}. {names[model]}")
-    previous_default = previous.get("model", "auto")
+    previous_default = previous.get("model", DEFAULT_MODEL)
     number = choose_number("Team default model", range(1, len(models)), model_numbers.get(previous_default, 1))
     default = models[number]
     print(f"\nUse the same model numbers below. Choose 0 to use the team default ({names[default]}).")
@@ -166,29 +166,26 @@ def configure_custom_copilot_models(executable, previous):
 
 def choose_copilot_role_models(executable, previous):
     options = [
-        "Let Copilot Auto choose for all roles",
+        "Use the team default (GPT-6 Luna)",
         "Use Luna and MAI Code 2 Flash",
-        "Try Luna, MAI Code 2 Flash, and Haiku 5.5 (requires Haiku in the CLI)",
         "Choose a model for each role from my Copilot account",
     ]
     saved_options = ("model", "role_models", "reasoning_effort", "role_reasoning_effort")
-    if any(previous.get(key) for key in saved_options[1:]) or previous.get("model", "auto") != "auto":
+    if any(previous.get(key) for key in saved_options[1:]) or previous.get("model", DEFAULT_MODEL) != DEFAULT_MODEL:
         options.append("Keep my current model assignments")
     while True:
-        selection = choose("Which models should the team use for each role?", options, default=5 if len(options) == 5 else 1)
-        if selection != 4:
+        selection = choose("Which models should the team use for each role?", options, default=4 if len(options) == 4 else 1)
+        if selection != 3:
             break
         custom = configure_custom_copilot_models(executable, previous)
         if custom is not None:
             return custom
-    if selection == 5:
+    if selection == 4:
         return {key: previous[key] for key in saved_options if key in previous}
     if selection == 1:
         return {}
     preset = read_settings(TOOLKIT_ROOT / "examples" / "copilot-role-models.json")
     models = preset["role_models"]
-    if selection == 2:
-        models.update(checker=models["chief"], misc=models["feature-dev"])
     return {"role_models": models}
 
 
@@ -295,9 +292,13 @@ def start_chat(settings_path, *, trust_project=False):
     print("Opening SDLC Team. Try asking 'Help me get started' or describe a change.", flush=True)
     with TemporaryDirectory(prefix="sdlc-chat-") as temp:
         env = copilot_subscription_env(Path(temp))
-        env.update(SDLC_TEAM_HOME=str(TOOLKIT_ROOT), SDLC_TEAM_SETTINGS=str(settings_path.resolve()))
+        check_cli_settings(env, chat=True)
+        model = DEFAULT_MODEL
+        if values.get("provider") == "copilot":
+            model = values.get("role_models", {}).get("chief", values.get("model", DEFAULT_MODEL))
+        env.update(SDLC_TEAM_CHIEF=sys.executable, SDLC_TEAM_HOME=str(TOOLKIT_ROOT), SDLC_TEAM_SETTINGS=str(settings_path.resolve()))
         return subprocess.run([executable, "--plugin-dir", str(TOOLKIT_ROOT), "--agent", "sdlc-team:sdlc-intake",
-                               "--no-auto-update", "--sync-session=off", *trust], cwd=TOOLKIT_ROOT, env=env,
+                               f"--model={model}", "--no-auto-update", "--sync-session=off", *trust], cwd=TOOLKIT_ROOT, env=env,
                               check=False).returncode
 
 

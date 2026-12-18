@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "type": "command",
+        "powershell": "if ($env:SDLC_TEAM_CHIEF) { Set-Location -LiteralPath $env:SDLC_TEAM_HOME; [Console]::In.ReadToEnd() | & $env:SDLC_TEAM_CHIEF -m sdlc_team.native start }",
+        "bash": "if [ -n \"$SDLC_TEAM_CHIEF\" ]; then cd \"$SDLC_TEAM_HOME\" && \"$SDLC_TEAM_CHIEF\" -m sdlc_team.native start; fi",
+        "timeoutSec": 8
+      }
+    ],
+    "preToolUse": [
+      {
+        "type": "command",
+        "matcher": "task|agent|runSubagent|powershell|bash|shell",
+        "powershell": "if ($env:SDLC_TEAM_CHIEF) { Set-Location -LiteralPath $env:SDLC_TEAM_HOME; [Console]::In.ReadToEnd() | & $env:SDLC_TEAM_CHIEF -m sdlc_team.native guard }",
+        "bash": "if [ -n \"$SDLC_TEAM_CHIEF\" ]; then cd \"$SDLC_TEAM_HOME\" && \"$SDLC_TEAM_CHIEF\" -m sdlc_team.native guard; fi",
+        "timeoutSec": 8
+      }
+    ],
+    "subagentStop": [
+      {
+        "type": "command",
+        "powershell": "if ($env:SDLC_TEAM_CHIEF) { Set-Location -LiteralPath $env:SDLC_TEAM_HOME; [Console]::In.ReadToEnd() | & $env:SDLC_TEAM_CHIEF -m sdlc_team.native review }",
+        "bash": "if [ -n \"$SDLC_TEAM_CHIEF\" ]; then cd \"$SDLC_TEAM_HOME\" && \"$SDLC_TEAM_CHIEF\" -m sdlc_team.native review; fi",
+        "timeoutSec": 8
+      }
+    ]
+  }
+}

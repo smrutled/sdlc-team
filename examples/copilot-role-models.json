@@ -1,13 +1,13 @@
 {
   "provider": "copilot",
-  "model": "auto",
+  "model": "gpt-6-luna",
   "role_models": {
     "qa": "gpt-6-luna",
     "chief": "gpt-6-luna",
     "feature-dev": "mai-code-2-flash",
     "bug-hunter": "gpt-6-luna",
-    "misc": "claude-haiku-5.5",
-    "checker": "claude-haiku-5.5",
+    "misc": "mai-code-2-flash",
+    "checker": "gpt-6-luna",
     "repair": "gpt-6-luna"
   }
 }

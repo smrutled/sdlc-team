@@ -1,6 +1,7 @@
 ---
 name: sdlc-plan-review
 description: Give an optional second opinion on one supplied SDLC plan before implementation. Look for gaps in criteria, scope and proposed checks.
+model: gpt-6-luna
 user-invocable: false
 tools: []
 ---

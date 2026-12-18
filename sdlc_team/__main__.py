@@ -1,11 +1,14 @@
 import argparse
 import json
+import os
 import sys
 import uuid
+from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 
 from .common import Blocked, read_json
+from .coordination import reserve
 from .job import load_job
 from .providers import CopilotModel, LocalModel
 from .repository import project_root
@@ -39,7 +42,7 @@ def parse_args(argv=None):
     run.add_argument("--provider", choices=("local", "copilot"), help="Defaults to the saved provider or Copilot")
     run.add_argument("--endpoint", action="append", default=None,
                      help="Local OpenAI-compatible API base URL (include /v1; repeatable or comma-separated for load balancing)")
-    run.add_argument("--model", help="Local server model ID or a Copilot subscription model ID (default: auto)")
+    run.add_argument("--model", help="Local server model ID or a Copilot subscription model ID (default: GPT-6 Luna)")
     run.add_argument("--role-model", action="append", default=[], metavar="ROLE=MODEL",
                      help="Override the model for a role (repeatable)")
     run.add_argument("--reasoning-effort", help="Optional reasoning effort level (Copilot CLI or local provider)")
@@ -85,6 +88,14 @@ def parse_args(argv=None):
     dashboard.add_argument("--runs", type=Path, help="Directory containing SDLC runs")
     dashboard.add_argument("--port", type=int, default=0, help="Loopback port (default: choose a free port)")
     dashboard.add_argument("--no-open", action="store_true", help="Print the private URL without opening a browser")
+    notes = commands.add_parser("knowledge", help="Show, preview, approve or forget a local project brief")
+    notes.add_argument("--runs", type=Path)
+    notes.add_argument("--repo", type=Path)
+    notes.add_argument("--settings", type=Path)
+    action = notes.add_mutually_exclusive_group()
+    action.add_argument("--draft", type=Path)
+    action.add_argument("--forget", metavar="CURRENT_ID")
+    notes.add_argument("--approve", metavar="REVIEW_HASH")
     inspect = commands.add_parser("inspect", help="Map committed project files and guidance locally without starting work")
     inspect.add_argument("--repo", type=Path, help="Git checkout (defaults to the saved project)")
     inspect.add_argument("--settings", type=Path)
@@ -98,6 +109,10 @@ def parse_args(argv=None):
     status.add_argument("run_dir", type=Path)
     batch_status = commands.add_parser("batch-status", help="List all issues and teams in one local batch")
     batch_status.add_argument("directory", type=Path)
+    brief = commands.add_parser("briefing", help="Recover recent plan decisions and team checkpoints")
+    brief.add_argument("--runs", type=Path)
+    brief.add_argument("--repo", type=Path)
+    brief.add_argument("--plan", help="Show only teams for this plan ID")
     recent = commands.add_parser("recent", help="Find recent local runs, optionally by ticket")
     recent.add_argument("--runs", type=Path)
     recent.add_argument("--ticket-id", "--issue", dest="issue")
@@ -139,13 +154,14 @@ def parse_args(argv=None):
 def main():
     args = parse_args()
     workflow = None
+    reservations = ExitStack()
     try:
         if args.command == "dashboard":
             from .dashboard import serve
 
             serve(args.runs or default_runs(), args.port, not args.no_open)
             return 0
-        if args.command == "inspect":
+        if args.command in ("inspect", "knowledge"):
             from .common import path_patterns
             from .orientation import Orientation
             from .repository import Snapshot, head
@@ -158,6 +174,12 @@ def main():
             if not repo:
                 raise Blocked("Tell SDLC Team the project folder or specify --repo")
             root = project_root(Path(repo).resolve())
+            if args.command == "knowledge":
+                from .knowledge import knowledge
+                result = knowledge((args.runs or default_runs()).resolve(), root, draft=args.draft,
+                                   approve=args.approve, forget=args.forget)
+                print(json.dumps(result, indent=2))
+                return 0
             base = head(root)
             focus = path_patterns([item.replace("\\", "/") for item in args.focus])
             scan = Orientation(Snapshot(root, revision=base), focus, args.goal)
@@ -204,6 +226,13 @@ def main():
             board = read_json(folder / "board.json")
             print(json.dumps({**board, **delivery(folder, board)}, indent=2, ensure_ascii=True))
             return 0
+        if args.command == "briefing":
+            from .briefing import briefing
+            result = briefing((args.runs or default_runs()).resolve(),
+                              project_root(args.repo.resolve()) if args.repo else None, args.plan,
+                              limit=100 if args.plan else 20)
+            print(json.dumps(result, indent=2))
+            return 0
         if args.command in ("recent", "plans", "report"):
             from .report import recent_runs, run_report, saved_plans
 
@@ -224,6 +253,8 @@ def main():
             mcp_command(args)
             return 0
         saved = args.command == "execute"
+        if not saved and os.environ.get("SDLC_TEAM_CHIEF") and not (args.plan_only or args.use_plan or args.resume):
+            raise Blocked("Use --plan-only first. Review the saved plan before running it")
         check_only = saved and args.check
         combination = args.combine_from if saved else None
         key = args.combine_key if saved else None
@@ -285,6 +316,8 @@ def main():
         root = (args.runs or default_runs()).resolve()
         if root.is_relative_to(repo):
             raise Blocked("Place --runs outside the target repository")
+        from .knowledge import for_run
+        args.knowledge = None if args.sample else for_run(root, repo)
         run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
         run_dir = root / run_id
         if combination:
@@ -296,6 +329,7 @@ def main():
                 return 0
             if key != spec.key:
                 raise Blocked("Preview the exact selection with --check and pass its unchanged --combine-key")
+            reservations.enter_context(reserve(args.use_plan, args.only))
             run_dir.mkdir(parents=True)
             print(f"Combined run directory: {run_dir}", flush=True)
             workflow = spec.workflow(args, repo, run_dir)
@@ -310,15 +344,16 @@ def main():
                 remember(run_dir, inputs, batch=True)
             return result
         job = load_job(args.job, args.ticket_json, ticket_markdown=args.ticket_md, project_profile=args.project_profile,
-                       attachments=args.document, profile_hash=args.profile_hash)
+                       attachments=args.document, profile_hash=args.profile_hash, knowledge=args.knowledge)
         if saved:
             check_single(repo, job, args.use_plan)
         if check_only:
             print(f"Inputs match plan {args.use_plan.parent.name}. No work started or tests run.")
             return 0
+        reservations.enter_context(reserve(args.use_plan, [0]))
         run_dir.mkdir(parents=True)
         print(f"Run directory: {run_dir}", flush=True)
-        workflow = Workflow(repo, run_dir, job, args.workers, args.repairs, args.provider, args.model or "auto",
+        workflow = Workflow(repo, run_dir, job, args.workers, args.repairs, args.provider, args.model,
                             role_models=args.role_models, role_reasoning_effort=args.role_reasoning_efforts,
                             sample=args.sample, plan_id=args.use_plan.resolve().parent.name if args.use_plan else None)
         workflow.provider = LocalModel(args) if args.provider == "local" else CopilotModel(args, run_dir)
@@ -332,6 +367,8 @@ def main():
             workflow.block(message)
         print(message, file=sys.stderr)
         return 2
+    finally:
+        reservations.close()
 
 
 if __name__ == "__main__":

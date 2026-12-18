@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .common import Blocked, path_patterns
 from .job import profile_fingerprint, read_project_profile, validate_checks, validate_vs_dev_env
-from .providers import find_copilot
+from .providers import check_cli_settings, find_copilot
 from .repository import git, project_root
 from .settings import TOOLKIT_ROOT, default_runs, read_settings
 from .toolchain import discovered_tools
@@ -103,11 +103,17 @@ def doctor(settings_path, repo=None):
         print("[NOTE] Saved development model selected. Use GitHub Copilot for work projects.")
     if find_copilot(os.getenv("COPILOT_EXE") or values.get("copilot_exe", "copilot")):
         print("[OK] GitHub Copilot CLI found")
+        try:
+            check_cli_settings(os.environ, chat=True)
+        except Blocked as error:
+            print(f"[FIX CLI SETTINGS] {error}")
+            ok = False
     else:
         print("[FIX CLI] Ask IT for GitHub Copilot CLI or choose its approved location in advanced setup.")
         ok = False
     if not all((TOOLKIT_ROOT / name).is_file() for name in (
             "plugin.json", "com.github.copilot/agents/sdlc-intake.agent.md",
+            "com.github.copilot/agents/sdlc-investigate.agent.md", "com.github.copilot/hooks/hooks.json",
             "skills/sdlc-run/SKILL.md", "skills/sdlc-status/SKILL.md")):
         print("[FIX PLUGIN] Ask IT for the complete SDLC Team folder.")
         ok = False

@@ -1,6 +1,7 @@
 ---
 name: sdlc-bug-hunter
 description: Proposes a focused defect fix and regression tests
+model: gpt-6-luna
 tools: []
 strict-tools-list: true
 ---

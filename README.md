@@ -23,8 +23,11 @@ With a project and ticket access set up, a conversation might go like this.
 
 | When | What you can say |
 | --- | --- |
+| Save a project fact | “Remember that the host loads this DLL through the public API. Show me the proposed notes first.” |
+| Return to work | “Where were we? Show me just the blockers and decisions for this project.” |
+| Investigate | “In parallel, trace the callers of common.cpp and find out which tests actually exercise them.” |
 | Start | “Plan APP-42 and APP-43 separately. Show me how you'll test each one.” |
-| Approve | “Run both plans in parallel.” |
+| Approve | “Run both plans in parallel in the background. Keep this chat available.” |
 | Check progress | “What needs my attention? Show me what passed and what you couldn't verify.” |
 | Ask about a decision | “Read the APP-42 reviewer's session. What did it flag, and which tests support that?” |
 | Give feedback | “APP-42 still misses empty input. Plan a fix. Leave APP-43 alone.” |
@@ -129,7 +132,9 @@ For legacy code, tell the chief how the problem was found. For example,
 
 The plan explains the value of proposed test edits. A useful test can catch a regression even after a refactor. Searching for the text of an `if` statement cannot prove the pointer is safe. The team flags checks like that and keeps any planned verification gaps visible through handoff.
 
-For reusable project knowledge, use existing repository guidance or attach a short, team-approved [project brief](examples/SDLC-NOTES.md). A project owner can include it in the profile's `documents` list to reuse it across chats. This is opt-in and requires no background session analysis. [Project notes and test policy](docs/runner.md#project-notes-and-test-policy)
+Ask the chief **“What do you remember about this project?”** It can save a short local brief after you review the exact text. New plans include the approved brief. Changing it requires a fresh plan. Ask to forget the brief to remove the active copy. Earlier plans and draft files remain in your private runs folder. For shared guidance, a project owner can include [project notes](examples/SDLC-NOTES.md) in an approved profile. [Project notes and test policy](docs/runner.md#project-notes-and-test-policy) · [Test a reviewer with C++](docs/runner.md#check-a-reviewer-with-real-c-tests)
+
+For automatic catch-up, use **Start SDLC Team.cmd** with your project saved. The chief receives local counts and recent run IDs when Copilot enables the plugin hooks. A visible agent alone does not confirm hook access. It checks the original evidence when you ask about results. Other clients can use “Where were we?” directly. Background commands depend on your client. Keep the session open until the teams finish. [How the chief uses Copilot](docs/runner.md#native-copilot-workflow)
 
 You can keep your product open in a separate window. Paste its folder path in chat, or double-click **[Setup SDLC Team.cmd](Setup%20SDLC%20Team.cmd)** and choose **2** to remember one project. Select **Yes** for a test profile only if your project owner approved this version. It contains commands that can run on your computer. If unsure, press Enter to save just the folder for a new project. If a previously saved profile changes, have the owner check it before saving again.
 

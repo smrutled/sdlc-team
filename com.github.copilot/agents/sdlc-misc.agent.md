@@ -1,6 +1,7 @@
 ---
 name: sdlc-misc
 description: Proposes documentation, configuration, and tooling edits
+model: gpt-6-luna
 tools: []
 strict-tools-list: true
 ---

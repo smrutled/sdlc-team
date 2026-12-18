@@ -25,10 +25,10 @@ class SessionTests(unittest.TestCase):
         self.root = Path(temp).resolve()
         self.run = self.root / "20261201-121314-abc01234-0002"
         self.run.mkdir()
-        self.flow = Workflow(self.root, self.run, {"goal": "Private goal"}, 2, 0, "copilot", "auto")
+        self.flow = Workflow(self.root, self.run, {"goal": "Private goal"}, 2, 0, "copilot", "gpt-6-luna")
         self.enterContext(patch("sdlc_team.providers.find_copilot", return_value="copilot.exe"))
         self.enterContext(patch("sdlc_team.sessions.find_copilot", return_value="copilot.exe"))
-        args = Namespace(model="auto", copilot_exe="copilot.exe", model_timeout=20, copilot_home=None)
+        args = Namespace(model="gpt-6-luna", copilot_exe="copilot.exe", model_timeout=20, copilot_home=None)
         self.flow.provider = CopilotModel(args, self.run)
         self.calls = self.enterContext(patch("subprocess.run", side_effect=self.reply))
         self.entries = []
@@ -43,7 +43,7 @@ class SessionTests(unittest.TestCase):
         name = next(s[7:] for s in cmd if s.startswith("--name="))
         self.entries.append({"name": name, "cwd": str(kwargs["cwd"]), "source": "local", "resumeId": sid})
         output = "\n".join([event("session.start", sessionId=sid),
-                            event("assistant.message", content="invalid" if len(self.entries)==1 else "{}")])
+                            event("assistant.message", model="gpt-6-luna", content="invalid" if len(self.entries)==1 else "{}")])
         return subprocess.CompletedProcess(cmd, 0, output, "")
 
     def test_distinct_retries_are_matched_locally_without_exposing_history(self):
@@ -73,4 +73,4 @@ class SessionTests(unittest.TestCase):
         start = event("session.start", sessionId=str(uuid4()))
         for invalid in [start, event("session.resume"), event("session.start", sessionId="invalid")]:
             with self.assertRaises(Blocked):
-                copilot_completion("\n".join([start, invalid, event("assistant.message", content="{}")]), "auto")
+                copilot_completion("\n".join([start, invalid, event("assistant.message", content="{}")]), "gpt-6-luna")

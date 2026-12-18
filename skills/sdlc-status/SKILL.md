@@ -9,6 +9,12 @@ When the same ticket ID occurs in several sources, filter `recent` with `--sourc
 
 Use local tools in the current Copilot client. Prefer the operator's known toolkit checkout or `SDLC_TEAM_HOME`. Otherwise check the folder two levels above this skill directory for `sdlc_team/__main__.py`. When the toolkit and installed plugin are separate, use the checkout holding the operator's runs. On Windows use `.\tools\run-python.cmd` in place of `python` for both commands below. Elsewhere use `python3`. Keep paths and commands behind the scenes.
 
+## Recover a session
+
+For “where were we?”, “catch me up” and “what needs my attention?”, run `python -m sdlc_team briefing` from the toolkit, adding `--repo <checkout>` for the selected project, `--plan <id>` for a known batch and `--runs <root>` for an operator-selected store. The launcher's session-start hints may be missing or stale. Never start work to recover context.
+
+This is an index of recorded stages. Show blockers first, then decisions and active work. Mention omitted items. Check `plans` for approvals still needed and prior executions. Check `recent` for older unscoped runs or multiple attempts, and `report` for exact candidate evidence before claiming success. A last recorded stage alone does not prove a process is running. Use the original background shell handle when available. Never relaunch automatically, infer approval from a summary or assume a combined review merged every source branch.
+
 ## Open the dashboard
 
 Only when asked to open the dashboard or watch live, launch `python -m sdlc_team dashboard` from the toolkit root in a separate user-controlled terminal. Apply the platform substitutions above and include `--runs <root>` for a custom runs folder. On Windows you can launch `SDLC Dashboard.cmd` in its own window. Keep chat available. If the client cannot open a local terminal, point the user to the Windows launcher or the command. Keep the private URL out of chat. Explain that closing the terminal stops the dashboard. Do not start a ticket.
@@ -34,7 +40,7 @@ For requested revisions use `sdlc-run` to plan from a clean copy of that candida
 When the operator asks for a second opinion, a parallel plan review or a critique by subagents, use the host's native delegation feature if available. Review proposals only. Keep input recovery, approval and every runner invocation in this chat.
 
 1. Find the requested plans as described below. Use `report` to check each planned item first. Exclude blocked or inconsistent items and explain why. For an implemented change, use the candidate evidence workflow instead.
-2. Delegate one planned item per `sdlc-plan-review` subagent (plugin name `sdlc-team:sdlc-plan-review` when namespaced). Use parallel calls for independent items within the selected team limit, default two. Supply only the plan ID, item number, criteria, tasks, write paths, check names, proposed test cases and relevant shared-file or coverage notes from the reports. Omit raw tickets, credentials, command arguments, private settings, code and logs. Never give a subagent permission to implement, run the CLI, edit plans or approve work.
+2. Delegate one planned item per `sdlc-plan-review` subagent (plugin name `sdlc-team:sdlc-plan-review` when namespaced). Pin each delegation to `gpt-6-luna`. If the host cannot pin it, review in the main chat and disclose this. Use parallel calls for independent items within the selected team limit, default two. Supply only the plan ID, item number, criteria, tasks, write paths, check names, proposed test cases and relevant shared-file or coverage notes from the reports. Omit raw tickets, credentials, command arguments, private settings, code and logs. Never give a subagent permission to implement, run the CLI, edit plans or approve work.
 3. Confirm each requested item returned a response through the host's delegation tool. Check concerns against the plan. Cite the criterion or check, explain the concrete gap and separate recommendations from measured results. Identify missing responses, unavailable subagents and any review done in the main chat. Never claim independent review based on a prompt or profile alone. Wait for the operator's decision. Changed requirements or checks need a fresh plan.
 
 ## Answer in chat

@@ -12,10 +12,12 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, OpenerDirector, ProxyHandler, HTTPHandler, HTTPSHandler
 
-from .common import Blocked, write_json
+from .common import Blocked, read_json, write_json
 
 
-COPILOT_MODEL_ID = re.compile(r"[a-zA-Z0-9._-]{1,180}")
+DEFAULT_MODEL = "gpt-6-luna"
+COPILOT_MODEL_ID = re.compile(r"(?:gpt-|mai-code-|gemini-|o[134](?:-|$))[a-z0-9._-]{0,160}")
+EXCLUDED = re.compile(r"claude|anthropic|haiku|sonnet|opus|^(auto|fusion)$", re.I)
 COPILOT_REASONING_LEVELS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 LEADING_THINK_BLOCK = re.compile(r"\A(?:\s*<think>.*?</think>)+", re.IGNORECASE | re.DOTALL)
 
@@ -129,7 +131,8 @@ def local_model_ids(endpoint):
     if not isinstance(records, list):
         raise Blocked("The server did not return a model list")
     ids = (item.get("id") for item in records if isinstance(item, dict))
-    return list(dict.fromkeys(model for model in ids if isinstance(model, str) and model.strip()))
+    return list(dict.fromkeys(model for model in ids if isinstance(model, str) and model.strip()
+                              and not EXCLUDED.search(model.strip())))
 
 
 class LocalModel:
@@ -141,6 +144,7 @@ class LocalModel:
         self.urls = [url + "/chat/completions" for url in endpoints]
         self.url = self.urls[0]
         self.model = args.model
+        validate_local_model(self.model)
         self.timeout = args.model_timeout
         self.reasoning = args.reasoning_effort
         self.max_output_tokens = args.max_output_tokens or 12000
@@ -165,6 +169,7 @@ class LocalModel:
             self._in_flight[index] = max(0, self._in_flight[index] - 1)
 
     def complete(self, role, payload, *, model=None, reasoning_effort=None):
+        validate_local_model(model or self.model)
         body = {
             "model": model or self.model,
             "messages": [{"role": "system", "content": role}, {"role": "user", "content": payload}],
@@ -210,14 +215,40 @@ class LocalModel:
                 reason = choice.get("finish_reason")
                 raise Blocked(f"Local model did not return complete text (finish reason: {reason!r})")
             reported = data.get("model")
+            if reported is not None:
+                validate_local_model(reported)
             return Completion(content, reported if isinstance(reported, str) else None)
         except (KeyError, IndexError, TypeError, AttributeError) as error:
             raise Blocked(f"Local model returned an invalid completion from {url}") from error
 
 
 def validate_copilot_model(model):
-    if not COPILOT_MODEL_ID.fullmatch(model):
-        raise Blocked(f"Use a Copilot subscription model ID from /model. Invalid ID: {model!r}")
+    if not isinstance(model, str) or not COPILOT_MODEL_ID.fullmatch(model) or EXCLUDED.search(model):
+        raise Blocked("Use a fixed Copilot subscription model ID from /model (GPT, o-series, MAI Code or Gemini). "
+                      "Choose a supported preset in advanced setup.")
+
+
+def validate_local_model(model):
+    if not isinstance(model, str) or EXCLUDED.search(model.strip()):
+        raise Blocked("Use a specific permitted local model")
+
+
+def check_cli_settings(env, *, chat=False):
+    home = Path(env.get("COPILOT_HOME") or Path.home() / ".copilot")
+    path = home / "settings.json"
+    if not path.is_file():
+        return
+    settings = read_json(path)
+    if not isinstance(settings, dict) or settings.get("continueOnAutoMode"):
+        raise Blocked("Disable continueOnAutoMode in Copilot CLI settings before starting SDLC Team")
+    if chat:
+        if settings.get("planModel"):
+            validate_copilot_model(settings["planModel"])
+        agents = settings.get("subagents", {})
+        if isinstance(agents, dict) and isinstance(agents.get("agents"), dict):
+            for config in agents["agents"].values():
+                if isinstance(config, dict) and config.get("model") not in (None, "inherit"):
+                    validate_copilot_model(config["model"])
 
 
 def validate_copilot_reasoning_effort(level):
@@ -231,7 +262,7 @@ def copilot_subscription_env(directory):
     write_json(config, {"providers": [], "models": []})
     env = {key: value for key, value in os.environ.items()
            if not key.startswith("COPILOT_PROVIDER") and key not in {
-               "COPILOT_MODEL", "COPILOT_OFFLINE",
+               "COPILOT_MODEL", "COPILOT_OFFLINE", "SDLC_TEAM_CHIEF",
                "COPILOT_CUSTOM_INSTRUCTIONS_DIRS", "COPILOT_PLAN_THEN_AUTOPILOT",
            }}
     env.update(COPILOT_PROVIDERS_CONFIG=str(config), COPILOT_ALLOW_ALL="false",
@@ -268,7 +299,7 @@ def copilot_catalog(result):
     for entry in records:
         model = entry.get(id_field)
         meta = entry.get("_meta") or {}
-        if (not isinstance(model, str) or model == "auto" or not COPILOT_MODEL_ID.fullmatch(model)
+        if (not isinstance(model, str) or EXCLUDED.search(model) or not COPILOT_MODEL_ID.fullmatch(model)
                 or meta.get("copilotEnablement", "enabled") != "enabled"):
             continue
         name = entry.get("name")
@@ -282,7 +313,7 @@ def copilot_models(executable):
         directory = Path(temp)
         env = copilot_subscription_env(directory)
         env["COPILOT_ALLOW_PROCESS_SPAWN"] = "false"
-        command = [executable, "--acp", "--model=auto", "--no-auto-update", "--no-custom-instructions",
+        command = [executable, "--acp", f"--model={DEFAULT_MODEL}", "--no-auto-update", "--no-custom-instructions",
                    "--disable-builtin-mcps", "--disable-mcp-server=computer-use", "--sync-session=off"]
         try:
             with subprocess.Popen(command, cwd=directory, env=env, stdin=subprocess.PIPE,
@@ -324,6 +355,8 @@ def copilot_completion(output, requested):
     pending = {}
     skills = []
     for event_type, data in copilot_events(output):
+        if event_type == "session.start" and data.get("selectedModel") not in (None, requested):
+            raise Blocked("Copilot started with a different model")
         if event_type == "session.start" and data.get("sessionId") is not None:
             value = data["sessionId"]
             if (not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value)
@@ -352,6 +385,8 @@ def copilot_completion(output, requested):
                 raise Blocked("Copilot reported a custom provider in subscription mode")
             if isinstance(data.get("model"), str):
                 completed_model = data["model"]
+                if completed_model != requested:
+                    raise Blocked(f"Copilot requested {requested!r}, but reported {completed_model!r}")
         if (event_type == "assistant.message" and data.get("phase") in (None, "final_answer")
                 and not data.get("toolRequests") and isinstance(data.get("content"), str)):
             if data.get("phase") == "final_answer" or not answer or answer.get("phase") is None:
@@ -359,9 +394,9 @@ def copilot_completion(output, requested):
     if answer is None:
         raise Blocked("Copilot CLI did not return a final answer event")
     reported = completed_model or answer.get("model")
-    if requested != "auto" and reported != requested:
+    if reported != requested:
         raise Blocked(f"Copilot requested {requested!r}, but reported {reported!r}. Check model access with /model")
-    if requested != "auto" and answer.get("model") and answer["model"] != requested:
+    if answer.get("model") and answer["model"] != requested:
         raise Blocked(f"Copilot requested {requested!r}, but the final answer reported {answer['model']!r}")
     return Completion(answer["content"], reported if isinstance(reported, str) else None, tuple(skills), session_id)
 
@@ -371,7 +406,7 @@ class CopilotModel:
         executable = find_copilot(args.copilot_exe)
         if not executable:
             raise Blocked("Copilot CLI executable not found. Set --copilot-exe to its full path")
-        self.model = args.model or "auto"
+        self.model = args.model or DEFAULT_MODEL
         validate_copilot_model(self.model)
         self.reasoning = getattr(args, "reasoning_effort", None)
         if self.reasoning:
@@ -400,9 +435,9 @@ class CopilotModel:
             cmd.append(f"--name={session_name}")
         if effort:
             validate_copilot_reasoning_effort(effort)
-            # Copilot CLI rejects --reasoning-effort when --model=auto is selected.
-            if requested != "auto":
-                cmd.append(f"--reasoning-effort={effort}")
+            cmd.append(f"--reasoning-effort={effort}")
+        if self.env is not None:
+            check_cli_settings(self.env)
         # Use stdin to avoid the Windows command-line length limit. Neutralize @-mentions in data.
         prompt = role + "\n\nInput (JSON data):\n" + payload.replace("@", r"\u0040")
         try:

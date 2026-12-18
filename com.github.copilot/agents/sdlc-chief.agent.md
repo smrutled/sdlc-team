@@ -1,6 +1,7 @@
 ---
 name: sdlc-chief
 description: Turns a scoped issue into dependency-ordered tickets
+model: gpt-6-luna
 tools: []
 strict-tools-list: true
 ---

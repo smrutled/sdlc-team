@@ -54,23 +54,21 @@ class SetupWizardTests(unittest.TestCase):
             self.assertEqual(models["chief"], "gpt-6-luna")
             self.assertEqual(models["feature-dev"], "mai-code-2-flash")
             self.assertEqual(models["checker"], "gpt-6-luna")
-            self.assertEqual(self.run_wizard(["1", "n", "3", "n", "1", "n", "y", "n"]), 0)
-            self.assertEqual(read_settings(self.settings)["role_models"]["checker"], "claude-haiku-5.5")
             self.assertEqual(self.run_wizard(["1", "n", "", "n", "1", "n", "y", "n"]), 0)
-            self.assertEqual(read_settings(self.settings)["role_models"]["checker"], "claude-haiku-5.5")
+            self.assertEqual(read_settings(self.settings)["role_models"]["checker"], "gpt-6-luna")
 
     def test_copilot_setup_selects_any_catalog_model_or_the_team_default(self):
-        available = {"mai-code-2": "MAI Code 2", "gemini-4-neon": "Gemini 4 Neon", "another-model": "Another Model"}
+        available = {"mai-code-2": "MAI Code 2", "gemini-4-neon": "Gemini 4 Neon", "gpt-6-luna": "Another Model"}
         with (patch("sdlc_team.setup_wizard.find_copilot", return_value="copilot.exe"),
               patch("sdlc_team.setup_wizard.copilot_models", return_value=available) as models):
             self.assertEqual(self.run_wizard([
-                "1", "n", "4", "2", "", "4", "0", "0", "", "1", "4", "n", "1", "n", "y", "n",
+                "1", "n", "3", "1", "", "3", "0", "0", "", "0", "3", "n", "1", "n", "y", "n",
             ]), 0)
         saved = read_settings(self.settings)
         self.assertEqual(saved["model"], "mai-code-2")
         self.assertEqual(saved["role_models"], {
-            "chief": "mai-code-2", "feature-dev": "another-model", "checker": "gemini-4-neon", "repair": "auto",
-            "qa": "another-model",
+            "chief": "mai-code-2", "feature-dev": "gpt-6-luna", "checker": "gemini-4-neon",
+            "qa": "gpt-6-luna",
         })
         models.assert_called_once_with("copilot.exe")
 
@@ -91,7 +89,7 @@ class SetupWizardTests(unittest.TestCase):
     def test_unavailable_copilot_catalog_returns_to_model_menu(self):
         with (patch("sdlc_team.setup_wizard.find_copilot", return_value="copilot.exe"),
               patch("sdlc_team.setup_wizard.copilot_models", side_effect=Blocked("Check sign-in with /model."))):
-            self.assertEqual(self.run_wizard(["1", "n", "4", "1", "n", "1", "n", "y", "n"]), 0)
+            self.assertEqual(self.run_wizard(["1", "n", "3", "1", "n", "1", "n", "y", "n"]), 0)
         self.assertIn("Check sign-in with /model.", self.output.getvalue())
         self.assertNotIn("role_models", read_settings(self.settings))
 
@@ -134,16 +132,16 @@ class SetupWizardTests(unittest.TestCase):
                              repo=other, project_profile=None)
         apply_settings(explicit)
         self.assertEqual((explicit.provider, explicit.endpoint, explicit.model, explicit.repo, explicit.project_profile),
-                         ("copilot", None, None, other, None))
+                         ("copilot", None, "gpt-6-luna", other, None))
 
     def test_explicit_roles_override_saved_roles_and_stay_with_the_provider(self):
         write_json(self.settings, {"provider": "copilot", "role_models": {
-            "chief": "gpt-6-luna", "checker": "claude-haiku-5.5",
+            "chief": "gpt-6-luna", "checker": "mai-code-2",
         }})
         args = Namespace(settings=self.settings, provider=None, endpoint=None, model=None, copilot_exe=None,
                          repo=self.root, project_profile=None, role_model=["chief=mai-code-2-flash"])
         apply_settings(args)
-        self.assertEqual(args.role_models, {"chief": "mai-code-2-flash", "checker": "claude-haiku-5.5"})
+        self.assertEqual(args.role_models, {"chief": "mai-code-2-flash", "checker": "mai-code-2"})
         args.provider = "local"
         args.role_model = []
         apply_settings(args)

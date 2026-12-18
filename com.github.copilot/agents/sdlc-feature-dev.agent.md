@@ -1,6 +1,7 @@
 ---
 name: sdlc-feature-dev
 description: Proposes scoped feature and regression test edits
+model: gpt-6-luna
 tools: []
 strict-tools-list: true
 ---

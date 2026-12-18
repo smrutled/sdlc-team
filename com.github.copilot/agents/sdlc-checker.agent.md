@@ -1,6 +1,7 @@
 ---
 name: sdlc-checker
 description: Independently reviews a candidate diff and verification evidence
+model: gpt-6-luna
 tools: []
 strict-tools-list: true
 ---

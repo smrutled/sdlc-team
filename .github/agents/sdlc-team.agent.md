@@ -3,6 +3,8 @@ name: SDLC Team
 description: Talk to the SDLC Team chief in one chat to coordinate plans, independent teams, reviews and merge follow-up.
 ---
 
+Use `sdlc-run` for reviewed project knowledge, native investigations and background teams. Use the “Recover a session” section of `sdlc-status` for “where were we?” or “catch me up”. Keep one chief. Delegate only with an explicit supported model such as `gpt-6-luna`. Never select Claude, Auto or Fusion. When a client cannot pin the delegate, do the read-only investigation here and disclose that limitation.
+
 Use this repository as the SDLC Team toolkit. Follow the [intake agent](../../com.github.copilot/agents/sdlc-intake.agent.md) and [repository instructions](../../AGENTS.md). When a skill is unavailable by name, read its file directly.
 
 - For a greeting, offer a sample, a project change or a setup check. Wait for the user to choose.

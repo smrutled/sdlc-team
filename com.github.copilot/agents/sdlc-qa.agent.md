@@ -1,6 +1,7 @@
 ---
 name: sdlc-qa
 description: Designs executable acceptance cases from requirements before implementation
+model: gpt-6-luna
 tools: []
 strict-tools-list: true
 ---

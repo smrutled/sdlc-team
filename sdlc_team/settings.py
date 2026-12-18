@@ -4,7 +4,8 @@ from pathlib import Path
 
 from .common import Blocked, fields, read_json, string
 from .protocol import WORKERS
-from .providers import local_endpoints, validate_copilot_model, validate_copilot_reasoning_effort
+from .providers import (DEFAULT_MODEL, local_endpoints, validate_copilot_model, validate_copilot_reasoning_effort,
+                        validate_local_model)
 
 
 TOOLKIT_ROOT = Path(__file__).resolve().parents[1]
@@ -33,8 +34,7 @@ def validate_role_models(models, provider):
     fields(models, (), MODEL_ROLES)
     for model in models.values():
         string(model, 180)
-        if provider == "copilot":
-            validate_copilot_model(model)
+        (validate_copilot_model if provider == "copilot" else validate_local_model)(model)
 
 
 def validate_role_reasoning_effort(levels, provider):
@@ -73,6 +73,8 @@ def read_settings(path):
         raise Blocked("The saved project profile fingerprint is invalid. Run setup again.")
     if "reasoning_effort" in values and provider == "copilot":
         validate_copilot_reasoning_effort(values["reasoning_effort"])
+    if "model" in values:
+        (validate_copilot_model if provider == "copilot" else validate_local_model)(values["model"])
     validate_role_models(values.get("role_models", {}), provider)
     validate_role_reasoning_effort(values.get("role_reasoning_effort", {}), provider)
     return values
@@ -86,6 +88,9 @@ def apply_settings(args):
         for option in ("model", "copilot_exe", "reasoning_effort"):
             if getattr(args, option, None) is None and option in values:
                 setattr(args, option, values.get(option))
+    if args.provider == "copilot":
+        args.model = args.model or DEFAULT_MODEL
+        validate_copilot_model(args.model)
     explicit_endpoints = local_endpoints(getattr(args, "endpoint", None))
     if explicit_endpoints:
         args.endpoints = explicit_endpoints

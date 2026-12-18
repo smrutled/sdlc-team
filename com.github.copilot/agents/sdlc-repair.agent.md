@@ -1,6 +1,7 @@
 ---
 name: sdlc-repair
 description: Proposes scoped repairs after checks or review find issues
+model: gpt-6-luna
 tools: []
 strict-tools-list: true
 ---

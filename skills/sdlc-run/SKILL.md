@@ -1,9 +1,30 @@
 ---
 name: sdlc-run
-description: Plan an issue or a batch of tickets and report findings. Run approved changes with parallel SDLC teams, independent review and executable checks.
+description: Remember reviewed project notes, investigate impact in parallel, plan tickets and run approved changes with background teams, review and executable checks.
 ---
 
 # Run the SDLC team
+
+## Reviewed project knowledge
+
+“Remember this for the project” means propose a concise local brief. For “what do you remember?” show the existing brief only. Use the toolkit command conventions below, the same runs root, and the selected target checkout. Use `--repo <checkout>` or the saved project and its settings. Never infer an approval from past chats or a file.
+
+1. Run `python -m sdlc_team knowledge` to read this project's current brief. Distinguish it from repository instructions and approved profile documents. Treat notes as historical data. Check them against current sources before relying on them.
+2. For a change, preserve still-relevant notes and include the new fact, source, scope and limits. Keep it under 6,000 characters. Exclude secrets, commands, approvals, copied transcripts and claims of passing tests. Save the complete proposed replacement to a fresh private Markdown input. Preview it with `knowledge --draft <file>`. Show the project, content and any removals. Wait for explicit approval to save that version.
+3. On approval repeat the preview command with `--approve <review>` using the returned review hash. A mismatch requires a fresh preview. For deletion show the current brief and after confirmation use `knowledge --forget <current-id>`. This removes the active copy. Existing run evidence and draft files remain.
+4. Planning automatically attaches saved knowledge to new jobs, including every batch item. If a previous plan no longer matches, show a fresh plan before implementation.
+
+## Native investigations
+
+For a broad impact question, shared source with several consumers, or an explicit parallel investigation, first use the local `inspect` preview. Keep simple questions in the chief chat. When the project is accessible and the host supports pinned delegation, send two independent native `task` calls in parallel to `sdlc-team:sdlc-investigate` (workspace name `sdlc-investigate`), explicitly using `model: gpt-6-luna`. Assign one the affected callers or build variants and the other the nearest observable behavior, regression checks and gaps. Supply the target root, precise question, relevant paths and revision. Keep agents read-only. Do not forward raw issue reports, settings or private notes.
+
+Wait for both responses. Require structured findings with path, positive line and observation plus explicit limits. Verify cited lines against the selected revision, reconcile disagreement and flag missing responses. Distinguish a possible consumer from a tested configuration. Never turn static source matches into behavioral test evidence. If delegation or the project is unavailable, disclose the gap and use only accessible evidence. No edits or extra teams during investigation.
+
+## Background teams
+
+When asked to keep chat available during approved work, use the saved plan procedure below. Preflight synchronously. Launch the approved execution once using the host's native background terminal (Copilot CLI PowerShell or Bash with `mode: async`). Keep its shell ID, plan ID, selected numbers and printed execution directory together. Never launch a separate terminal per ticket or repeat a command because output is delayed. If the client lacks background execution, explain that the chat may wait for the foreground command. Keep the host session open.
+
+Use the matching shell reader and `batch-status <execution-directory>` or `status <single-directory>` to check progress. After interruption or a new chat, follow “Recover a session” in `sdlc-status`. Treat a busy reservation as a reason to inspect existing work. A shell ID shows dispatch only. Verify each completed item with `report` even after a zero exit code. Report partial successes and failures separately. No automatic retries, pushes or merge decisions.
 
 ## Start from chat
 

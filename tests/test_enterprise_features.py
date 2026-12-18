@@ -244,6 +244,9 @@ class EnterpriseFeatureTests(unittest.TestCase):
         with patch("sdlc_team.providers.local_json", side_effect=fake_local_json):
             reply = local.complete("sys", "{}")
         self.assertEqual(reply.text, '{"ok": true}')
+        unexpected = {"model": "claude", "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]}
+        with patch("sdlc_team.providers.local_json", return_value=unexpected), self.assertRaises(Blocked):
+            local.complete("sys", "{}")
         self.assertEqual(called, ["http://node1:8888/v1/chat/completions", "http://node2:8888/v1/chat/completions"])
 
     def test_copilot_reasoning_effort_flag_and_settings(self):
@@ -263,7 +266,7 @@ class EnterpriseFeatureTests(unittest.TestCase):
         self.assertEqual(args.role_reasoning_efforts, {"chief": "high", "checker": "high", "repair": "xhigh"})
 
         model = CopilotModel.__new__(CopilotModel)
-        model.model = "auto"
+        model.model = "gpt-6-luna"
         model.reasoning = "medium"
         model.command = ["copilot"]
         model.cwd = model.env = None
@@ -273,8 +276,9 @@ class EnterpriseFeatureTests(unittest.TestCase):
             model.complete("Plan", "{}", model="gpt-6-luna", reasoning_effort="high")
         self.assertIn("--reasoning-effort=high", run.call_args.args[0])
         with patch("sdlc_team.providers.subprocess.run", return_value=CompletedProcess([], 0, output, "")) as run:
-            model.complete("Plan", "{}", model="auto", reasoning_effort="high")
-        self.assertNotIn("--reasoning-effort=high", run.call_args.args[0])
+            with self.assertRaises(Blocked):
+                model.complete("Plan", "{}", model="auto", reasoning_effort="high")
+            run.assert_not_called()
 
     def test_desktop_demo_loads_and_enforces_acceptance_exclusion(self):
         root = Path(__file__).resolve().parents[1]

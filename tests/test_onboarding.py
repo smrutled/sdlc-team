@@ -167,6 +167,8 @@ class OnboardingTests(unittest.TestCase):
             args = run.call_args.args[0]
             env = run.call_args.kwargs["env"]
             self.assertIn("sdlc-team:sdlc-intake", args)
+            self.assertIn("--model=gpt-6-luna", args)
+            self.assertIn("SDLC_TEAM_CHIEF", env)
             self.assertIn("--sync-session=off", args)
             self.assertNotIn("--add-dir", args)
             self.assertEqual(env["COPILOT_ALLOW_ALL"], "false")

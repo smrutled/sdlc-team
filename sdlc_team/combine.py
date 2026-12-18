@@ -29,7 +29,7 @@ class Selection:
                 "outcome": "Preview only. No combined checkout, checks or review yet."}
 
     def workflow(self, args, repo, directory):
-        run = CombinedWorkflow(repo, directory, self.job, 1, 0, args.provider, args.model or "auto",
+        run = CombinedWorkflow(repo, directory, self.job, 1, 0, args.provider, args.model,
                                role_models=args.role_models, role_reasoning_effort=args.role_reasoning_efforts)
         run.selection = self
         run.board.update(issues=self.job["issues"], combination=self.sources)
@@ -55,7 +55,8 @@ def prepare(args, paths, repo, root, execution):
         raise Blocked("The selected execution does not match this batch plan and base")
     tickets = [ticket for number in plans for ticket in groups[number - 1]]
     job = load_job(args.job, batch_tickets=tickets, project_profile=args.project_profile,
-                   attachments=args.document, profile_hash=args.profile_hash)
+                   attachments=args.document, profile_hash=args.profile_hash,
+                   knowledge=getattr(args, "knowledge", None))
     config = job["checks"][-1].get("qa", {})
     if config.get("mutations"):
         raise Blocked("Per-item mutation criteria need a new combined QA plan. Keep separate reviews for now")

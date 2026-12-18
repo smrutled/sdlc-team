@@ -15,12 +15,13 @@ class CopilotCatalogTests(unittest.TestCase):
     def test_grouped_catalog_filters_auto_and_restricted_or_custom_models(self):
         data = {"configOptions": [{"id": "model", "options": [{"group": "recommendations", "options": [
             {"value": "auto", "name": "Auto"},
-            {"value": "beta-model", "name": "Beta"},
+            {"value": "claude-sonnet", "name": "Excluded"},
+            {"value": "gpt-beta", "name": "Beta"},
             {"value": "mai-code-2", "name": "MAI Code 2", "_meta": {"copilotEnablement": "enabled"}},
             {"value": "blocked-model", "name": "Blocked", "_meta": {"copilotEnablement": "disabled"}},
             {"value": "local/model", "name": "Custom"},
-        ]}, {"group": "all", "options": [{"value": "beta-model", "name": "Beta"}]}]}]}
-        self.assertEqual(list(copilot_catalog(data).items()), [("beta-model", "Beta"), ("mai-code-2", "MAI Code 2")])
+        ]}, {"group": "all", "options": [{"value": "gpt-beta", "name": "Beta"}]}]}]}
+        self.assertEqual(list(copilot_catalog(data).items()), [("gpt-beta", "Beta"), ("mai-code-2", "MAI Code 2")])
 
     def test_catalog_supports_cli_legacy_model_list(self):
         data = {"models": {"availableModels": [{"modelId": "gemini-4-neon", "name": "Gemini 4 Neon"}]}}
@@ -35,9 +36,9 @@ class CopilotModelEvidenceTests(unittest.TestCase):
             event("tool.execution_start", toolName="skill", toolCallId="b", arguments={"skill": "failed"}),
             event("tool.execution_complete", toolCallId="b", success=False),
             event("tool.execution_complete", toolCallId="a", success=True),
-            event("assistant.message", content="{}"),
+            event("assistant.message", content="{}", model="gpt-6-luna"),
         ])
-        self.assertEqual(copilot_completion(output, "auto").skills, ("reader",))
+        self.assertEqual(copilot_completion(output, "gpt-6-luna").skills, ("reader",))
 
     def test_timeout_gives_an_actionable_message_without_cli_internals(self):
         model = CopilotModel.__new__(CopilotModel)
@@ -49,9 +50,9 @@ class CopilotModelEvidenceTests(unittest.TestCase):
         self.assertNotIn("private-path", str(error.exception))
 
     def test_session_error_invalidates_an_earlier_message_even_on_successful_exit(self):
-        output = "\n".join([event("assistant.message", content="{}"), event("session.error", message="Quota limit")])
+        output = "\n".join([event("assistant.message", content="{}", model="gpt-6-luna"), event("session.error", message="Quota limit")])
         with self.assertRaisesRegex(Blocked, "Quota limit"):
-            copilot_completion(output, "auto")
+            copilot_completion(output, "gpt-6-luna")
 
     def test_explicit_final_answer_wins_over_unphased_messages(self):
         final = json.dumps({"type": "assistant.message", "data": {"phase": "final_answer",
@@ -74,13 +75,14 @@ class CopilotModelEvidenceTests(unittest.TestCase):
 
     def test_returns_final_answer_and_the_completed_model(self):
         output = "\n".join([
-            event("session.start", selectedModel="auto"),
+            event("session.start", selectedModel="gpt-6-luna"),
             event("assistant.message", phase="commentary", content="I will investigate."),
             event("assistant.message", phase="final_answer", content="{}", model="gpt-6-luna"),
             event("model.call_final_result", model="gpt-6-luna", isByok=False),
         ])
-        self.assertEqual(copilot_completion(output, "auto"), Completion("{}", "gpt-6-luna"))
         self.assertEqual(copilot_completion(output, "gpt-6-luna"), Completion("{}", "gpt-6-luna"))
+        with self.assertRaises(Blocked):
+            copilot_completion(event("model.call_final_result", model="other") + "\n" + output, "gpt-6-luna")
 
     def test_pinned_model_refuses_a_different_reported_model(self):
         output = "\n".join([
@@ -92,20 +94,20 @@ class CopilotModelEvidenceTests(unittest.TestCase):
 
     def test_subscription_mode_rejects_byok(self):
         with self.assertRaisesRegex(Blocked, "custom provider"):
-            copilot_completion(event("model.call_final_result", model="local/qwen", isByok=True), "auto")
+            copilot_completion(event("model.call_final_result", model="local/qwen", isByok=True), "gpt-6-luna")
 
     def test_unavailable_model_reports_the_cli_error(self):
         model = CopilotModel.__new__(CopilotModel)
-        model.model = "auto"
+        model.model = "gpt-6-luna"
         model.command = ["copilot"]
         model.cwd = model.env = None
         model.timeout = 5
         output = "\n".join([
-            event("session.error", message='Model "claude-haiku-5.5" is not available.'),
+            event("session.error", message='Model "mai-code-2" is not available.'),
             event("session.shutdown", other="Raw telemetry"),
         ])
         with patch("sdlc_team.providers.subprocess.run", return_value=CompletedProcess([], 1, output, "")) as run:
             with self.assertRaises(Blocked) as error:
-                model.complete("Review", "{}", model="claude-haiku-5.5")
-        self.assertEqual(str(error.exception), 'Copilot CLI exited 1. Model "claude-haiku-5.5" is not available.')
-        self.assertEqual(run.call_args.args[0], ["copilot", "--model=claude-haiku-5.5"])
+                model.complete("Review", "{}", model="mai-code-2")
+        self.assertEqual(str(error.exception), 'Copilot CLI exited 1. Model "mai-code-2" is not available.')
+        self.assertEqual(run.call_args.args[0], ["copilot", "--model=mai-code-2"])

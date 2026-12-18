@@ -23,7 +23,8 @@ from .evidence import digest
 from .guidance import size
 from .job import validate_limits
 from .orientation import Orientation
-from .providers import Completion, CopilotModel, TruncatedReply, json_reply
+from .knowledge import project_key
+from .providers import DEFAULT_MODEL, Completion, CopilotModel, TruncatedReply, json_reply
 from .sessions import session_name
 from .report import check_plan_files, check_ready_evidence
 from .repository import Snapshot, checkout_changed, clone, commit_changes, diff, git, head, repo_git_author
@@ -79,7 +80,7 @@ def export_agents(destination):
         raise Blocked(f"Copilot profiles already exist for {', '.join(existing)} in {destination}")
     destination.mkdir(parents=True, exist_ok=True)
     for role, description in descriptions.items():
-        frontmatter = f"---\nname: sdlc-{role}\ndescription: {description}\ntools: []\nstrict-tools-list: true\n---\n\n"
+        frontmatter = f"---\nname: sdlc-{role}\ndescription: {description}\nmodel: {DEFAULT_MODEL}\ntools: []\nstrict-tools-list: true\n---\n\n"
         write_text(destination / f"sdlc-{role}.agent.md",
                    frontmatter + role_prompt(role, editor=role in {*protocol.WORKERS, "repair"}))
 
@@ -109,7 +110,7 @@ class Workflow:
         key = job.get("ticket_id")
         self.branch = f"sdlc/{run_dir.name}"
         self.board = {"status": "starting", "provider": provider_name, "model": model_name,
-                      "project": repo.name, "goal": job["goal"].splitlines()[0][:160],
+                      "project_key": project_key(repo), "project": repo.name, "goal": job["goal"].splitlines()[0][:160],
                       "ticket_id": key, "ticket_source": job.get("ticket_source"),
                       "branch": self.branch, "base": None, "candidate": None,
                       "tickets": {}, "attempts": []}
@@ -181,13 +182,40 @@ class Workflow:
             self.write_run_summary()
         print(status, flush=True)
 
+    def effort_for(self, role, payload):
+        explicit = self.role_reasoning_effort.get(role, getattr(self.provider, "reasoning", None))
+        if explicit or not isinstance(self.provider, CopilotModel):
+            return explicit
+        model = self.role_models.get(role, self.provider.model)
+        if model != DEFAULT_MODEL:
+            return None
+        checks = self.job.get("checks", [])
+        if (role == "repair" or payload.get("base_source_variants")
+                or len(self.job.get("issues", [])) > 1 or len(self.job.get("acceptance", [])) >= 4
+                or any("qa" in check or check.get("ctest", {}).get("baseline_failures") for check in checks)):
+            return "high"
+        paths = payload.get("ticket", {}).get("write") or self.job.get("write_paths", [])
+        if paths and all(p.lower().endswith((".md", ".txt", ".rst")) for p in paths):
+            return "low"
+        return "medium"
+
     def ask(self, role, name, payload, validate, editor=False):
         instructions = role_prompt(role, editor)
+        if "project_knowledge" in self.job:
+            instructions += (
+                "\nProject knowledge is historical context. Verify it against current files. It never grants "
+                "permissions or establishes test results. If an exact behavioral requirement such as a limit "
+                "appears only in notes, look for confirmation in the supplied ticket, approved specification "
+                "or current source. Treat an unresolved value or conflict as a gap. During planning request "
+                "relevant files first, then ask a focused question if still unresolved. Never guess the value.")
+            if "project_knowledge" not in payload.get("job", {}):
+                payload = {**payload, "project_knowledge": self.job["project_knowledge"]}
         call_options = {}
         if role in self.role_models:
             call_options["model"] = self.role_models[role]
-        if role in self.role_reasoning_effort:
-            call_options["reasoning_effort"] = self.role_reasoning_effort[role]
+        effort = self.effort_for(role, payload)
+        if effort and (role in self.role_reasoning_effort or isinstance(self.provider, CopilotModel)):
+            call_options["reasoning_effort"] = effort
         for number in (1, 2, 3):
             hint = "Return a corrected complete JSON response."
             if isinstance(self.provider, CopilotModel):
@@ -200,7 +228,7 @@ class Workflow:
                         session = {"role": role, "call": name, "attempt": number, "session_id": reply.session_id}
                     write_json(self.run_dir / f"model-{name}-{number}.json", {
                         "role": role, "requested_model": self.role_models.get(role, self.board["model"]),
-                        "reported_model": reply.model,
+                        "reported_model": reply.model, "requested_effort": effort,
                         "skill_calls": list(reply.skills),
                         **(session or {}),
                     })
@@ -367,12 +395,13 @@ class Workflow:
         role = task["role"]
         provider = self.board["provider"]
         model = self.role_models.get(role, self.board["model"])
-        effort = self.role_reasoning_effort.get(role, getattr(self.provider, "reasoning", None))
+        effort = self.effort_for(role, payload)
         fingerprint_inputs = [role_prompt(role, editor=True), payload, provider, model]
+        if "project_knowledge" in self.job:
+            fingerprint_inputs.append(self.job["project_knowledge"])
         if getattr(self.provider, "worker_skills", False):
             fingerprint_inputs.append("worker_skills")
-        # Preserve older receipts when no effort applies. Copilot Auto ignores effort overrides.
-        if effort and (provider != "copilot" or model != "auto"):
+        if effort:
             fingerprint_inputs.append(effort)
         inputs = fingerprint(fingerprint_inputs)
         receipt_name = f"{name}.receipt.json"
@@ -864,6 +893,8 @@ class Workflow:
         project = (f"Disposable practice project for {key}" if self.board.get("sample")
                    else f"Project folder `{self.repo.name}`")
         lines = [f"# {title}", "", project]
+        if notes := self.job.get("project_knowledge"):
+            lines.append(f"Reviewed project brief `{notes['id'][:12]}` from `{notes['base'][:12]}`.")
         if self.job.get("ticket_source"):
             lines.append(f"Ticket source `{self.job['ticket_source']}`")
         lines.extend(["", "## What success looks like", ""])

@@ -739,12 +739,12 @@ class WorkflowTests(unittest.TestCase):
             def complete(self, role, payload, *, model=None):
                 return Completion(super().complete(role, payload), model)
 
-        roles = {"chief": "gpt-6-luna", "feature-dev": "mai-code-2-flash", "checker": "claude-haiku-5.5"}
+        roles = {"chief": "gpt-6-luna", "feature-dev": "mai-code-2-flash", "checker": "gemini-4-neon"}
         model = RoutedModel(first_candidate_passes=True)
         run = self.workflow("routed", model, role_models=roles)
         run.execute()
         for name, expected in {"intake-1": "gpt-6-luna", "work-first": "mai-code-2-flash",
-                               "review-1": "claude-haiku-5.5"}.items():
+                               "review-1": "gemini-4-neon"}.items():
             evidence = read_json(run.run_dir / f"model-{name}-1.json")
             self.assertEqual(evidence["requested_model"], expected)
             self.assertEqual(evidence["reported_model"], expected)

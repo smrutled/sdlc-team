@@ -88,7 +88,7 @@ class BatchTests(unittest.TestCase):
         self.enterContext(patch("sdlc_team.__main__.CopilotModel", side_effect=provider))
 
     def test_worker_requires_opt_in_for_skills_and_keeps_shell_and_file_access_denied(self):
-        args = Namespace(copilot_exe="copilot.exe", model="auto", copilot_home=None, model_timeout=60)
+        args = Namespace(copilot_exe="copilot.exe", model=None, copilot_home=None, model_timeout=60)
         home = str(self.root / ".copilot")
         extra = str(self.root / "extra skills")
         with (patch.object(os, "environ", {**os.environ, "COPILOT_HOME": home, "COPILOT_SKILLS_DIRS": extra}),
@@ -116,6 +116,27 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(main(), code, out.getvalue())
         self.output = out.getvalue()
         return next(iter(set(self.runs.glob("20*")) - before), None)
+
+    def test_project_brief_reaches_parallel_plans_and_a_revision_requires_reapproval(self):
+        path = self.root / "notes.md"
+        def approve(notes):
+            path.write_text(notes)
+            self.command("knowledge", "--repo", self.repo, "--draft", path)
+            review = json.loads(self.output)["review"]
+            self.command("knowledge", "--repo", self.repo, "--draft", path, "--approve", review)
+        approve("Private entry point")
+        plan = self.invoke()
+        for row in batch_status(plan):
+            job = read_json(Path(row["run"]) / "plan.json")["job"]
+            self.assertEqual(job["project_knowledge"]["notes"], "Private entry point")
+        self.command("execute", plan.name, "--check")
+        self.command("briefing", "--repo", self.repo, "--plan", plan.name)
+        self.assertEqual(json.loads(self.output)["actions"], {"review_plan": 2})
+        self.assertNotIn("Private entry point", self.output)
+        approve("Updated entry point")
+        self.command("execute", plan.name, "--check", code=2)
+        self.assertIn("changed", self.output)
+        self.assertEqual(len(self.calls), 2)
 
     def test_repeated_tickets_plan_separately_and_do_not_silently_replace_each_other(self):
         path = self.root / "one.md"

@@ -5,6 +5,7 @@ from threading import BoundedSemaphore, Lock
 
 from .common import Blocked, read_json, string, write_json, write_text
 from .evidence import digest
+from .coordination import reserve
 from .job import load_job, normalize_ticket, read_ticket_markdown
 from .report import check_plan_files
 from .repository import checkout_changed, clone, git, head, repo_git_author
@@ -69,7 +70,8 @@ def batch_jobs(args, paths, *, groups=None):
                     raise Blocked(f"Duplicate issue {identity[1]}. Include ticket_source for different projects")
                 seen.add(identity)
             jobs[number] = load_job(args.job, batch_tickets=group, project_profile=args.project_profile,
-                                    attachments=args.document, profile_hash=args.profile_hash)
+                                    attachments=args.document, profile_hash=args.profile_hash,
+                                    knowledge=getattr(args, "knowledge", None))
     except (Blocked, OSError) as error:
         raise Blocked(f"Batch item {len(jobs) + 1}: {error}") from error
     return jobs
@@ -220,6 +222,11 @@ def run_batch(args, repo, directory, paths, copilot, local, *, check_only=False)
             print(f"Item {number} · {', '.join(names)} · shared files: {', '.join(shared[number]) or 'none'}")
         print("No work started or tests run.")
         return 0
+    with reserve(args.use_plan, plans):
+        return _dispatch(args, repo, directory, copilot, local, workspace, teams, jobs, plans, shared, phase, plan_id)
+
+
+def _dispatch(args, repo, directory, copilot, local, workspace, teams, jobs, plans, shared, phase, plan_id):
     directory.mkdir(parents=True)
     print(f"Batch directory: {directory}", flush=True)
     workflows = {}
@@ -229,7 +236,7 @@ def run_batch(args, repo, directory, paths, copilot, local, *, check_only=False)
         item = {"id": directory.name, "number": number, "phase": phase, "team": None,
                 "overlaps": shared.get(number, [])}
         workflows[number] = Workflow(repo, child, jobs[number], args.workers, args.repairs, args.provider,
-                                     args.model or "auto", role_models=args.role_models,
+                                     args.model, role_models=args.role_models,
                                      role_reasoning_effort=args.role_reasoning_efforts, batch=workspace, item=item,
                                      plan_id=plan_id)
     slots = SimpleQueue()

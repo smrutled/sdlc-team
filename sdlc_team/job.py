@@ -200,7 +200,7 @@ def profile_fingerprint(profile):
 
 
 def load_job(config_path, ticket_path=None, *, ticket_markdown=None, project_profile=None, attachments=(), profile_hash=None,
-             batch_tickets=None):
+             batch_tickets=None, knowledge=None):
     job = read_json(config_path) if config_path else {}
     fields(job, (), JOB_FIELDS)
     profile = read_project_profile(project_profile) if project_profile else {}
@@ -305,6 +305,8 @@ def load_job(config_path, ticket_path=None, *, ticket_markdown=None, project_pro
     if sum(len(text) for text in documents.values()) > 120_000:
         raise Blocked("Supporting documents exceed 120,000 characters combined")
     job["documents"] = documents
+    if knowledge:
+        job["project_knowledge"] = knowledge
 
     validate_checks(job.get("checks"))
     for mutation in job["checks"][-1].get("qa", {}).get("mutations", []):

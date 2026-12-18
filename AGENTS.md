@@ -6,6 +6,8 @@ For an explicit question about a worker's Copilot session follow [worker session
 
 For one PR from several completed items, follow [combined review](skills/sdlc-handoff/SKILL.md#combined-review) before publishing. Preview the exact selection and verify the combined branch. Keep separate PRs as the default.
 
+Use `sdlc-run` for reviewed project knowledge, native investigations and background teams. Use the “Recover a session” section of `sdlc-status` for “where were we?” or “catch me up”. Keep one chief. Delegate only with an explicit supported model such as `gpt-6-luna`. Never select Claude, Auto or Fusion. When a client cannot pin the delegate, do the read-only investigation here and disclose that limitation.
+
 When the operator reports a merge, follow [After a merge](skills/sdlc-handoff/SKILL.md#after-a-merge). Verify the host and exact run before recording it. A question about local status alone stays read-only.
 
 For multiple issues or findings, follow [batch intake](skills/sdlc-run/SKILL.md#multiple-issues-and-report-skills). Use an existing report reader in chat when requested and available. Keep one item per issue unless the operator wants grouping. Show the batch plans before execution. Shared files across independent branches are advisory.
