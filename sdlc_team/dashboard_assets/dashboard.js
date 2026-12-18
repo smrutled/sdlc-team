@@ -56,11 +56,11 @@ function issueText(run) {
 function drawList() {
   if (!current) return;
   const search = $('search').value.toLowerCase().trim();
-  const filtered = current.runs.filter(r => [issueText(r),r.ticket_id,r.ticket_source,r.project,r.group,r.goal,r.run,r.status,label(r.status)]
+  const filtered = current.runs.filter(r => [issueText(r),...r.combined_ids,r.ticket_id,r.ticket_source,r.project,r.group,r.goal,r.run,r.status,label(r.status)]
     .join(' ').toLowerCase().includes(search));
   const items = filtered.map(r => {
     const b = button(div('item-wrap',
-      div('line',text(r.ticket_id || (r.batch?'Item '+r.batch.number:r.project||r.group||'Local run'),'list-id'),text(clock(r.updated),'stamp')),
+      div('line',text(r.ticket_id || (r.combined_ids.length?'Combined review':r.batch?'Item '+r.batch.number:r.project||r.group||'Local run'),'list-id'),text(clock(r.updated),'stamp')),
       div('run-title',title(r)),div('line',badge(r.status),text(idle(r)?'Quiet':r.sample?'Sample':r.batch?.team?'Team '+r.batch.team:r.project,'small'))),
       'run',()=>select(r.id));
     b.setAttribute('aria-current',String(r.id===current.selected?.id));
@@ -161,7 +161,7 @@ function batchPanel(r) {
     if (!eligible.length) return;
     const hidden=picked.filter(p=>!matches(p,view.filter)).length;
     const selectionLabel=(picked.length===1?'Item ':'Items ')+numbers+' · '+issues+' issue'+(issues===1?'':'s');
-    actions.append(div('line',text(picked.length?selectionLabel:'Select items to review or approve together','bold'),
+    actions.append(div('line',text(picked.length?selectionLabel:planning?'Select items to review or approve together':'Select completed items for one PR','bold'),
       button(picked.length?'Clear selection':'Select visible','copy',()=>{
         pinBatch();
         view.picked.clear();
@@ -170,6 +170,16 @@ function batchPanel(r) {
       })));
     if (!picked.length) return;
     if (hidden) actions.append(div('shared',hidden+' selected outside this filter. The message includes every selected item.'));
+    if (!planning) {
+      if (picked.length<2) actions.append(text('Select at least two completed items.','small'));
+      else {
+        const message='SDLC Team, preview one combined PR for only items '+numbers+' of execution '+r.combine_from+
+          ' from plan '+r.plan_id+'. Check the original evidence, list commits and shared files, and explain how you will verify them together. Wait for my approval. Do not publish.';
+        actions.append(div('meta',text('Preview in Copilot Chat before combining branches.'),
+          copyButton(message,'Copy combined PR preview','Copy preview request')));
+      }
+      return;
+    }
     const review='Use SDLC Team to review only '+scope+'. Get a second opinion on each plan using Copilot subagents if available. Explain gaps and prior runs. Do not implement.';
     const approval='I approve only '+scope+'. Check the saved inputs and prior runs. Stop if already started or changed. Implement the selection in one SDLC Team batch on separate branches at the saved concurrency. Do not publish.';
     actions.append(div('meta',text('Paste into Copilot Chat. Copying starts no work.'),
@@ -270,6 +280,15 @@ function compose(r) {
   if (r.status==='planned') options.push(['Explain the plan','Explain the proposed changes, checks, risks and any previous executions. Do not start implementation.']);
   if (r.status==='ready_for_human_review') options.push(['Show the evidence','Check the exact run and commit. What changed, which tests ran and what should I review?']);
   options.push(['What needs attention?','Summarize progress, blockers and the next decision for this run.']);
+  const sessions=el('select','session-choice');
+  sessions.setAttribute('aria-label','Copilot worker session');
+  for (const entry of [...r.sessions].reverse()) {
+    const option=el('option','',entry.role+' · '+entry.call+' · reply '+entry.attempt+
+      (entry.accepted?'':' (rejected)'));
+    option.value=entry.call+' reply '+entry.attempt;
+    sessions.append(option);
+  }
+  if (sessions.length) options.push(['Ask about a session','',false,true]);
   if (r.batch) options.push(['Check all teams','Summarize this entire batch by ticket. Show blockers, pending decisions and shared files first.']);
   if (r.status==='ready_for_human_review'&&!r.sample&&r.review_head) {
     options.push(['I merged the PR','I merged the PR. Confirm the host and exact commit before recording the merge locally. Check related open PRs. Ask for the link if unclear.',true]);
@@ -283,7 +302,10 @@ function compose(r) {
   const actions=div('line');
   let chosen=0;
   function update() {
-    const [,request,merge]=options[chosen];
+    const [,prompt,merge,history]=options[chosen];
+    sessions.hidden=!history;
+    const request=history?'Look up only the local Copilot session for '+sessions.value+
+      ' in this run. Summarize its final response and compare it with the saved evidence. Flag rejected replies and missing evidence.':prompt;
     const body='SDLC Team, use '+target+'. '+request+
       (merge?' Do not change the remote or ticket.':' Read only. Do not start work or publish.')+
       (notes.value.trim()?'\n\n'+notes.value.trim():'');
@@ -300,9 +322,10 @@ function compose(r) {
   }
   options.forEach(([title],i)=>choices.append(button(title,'',()=>choose(i))));
   notes.oninput=update;
+  sessions.onchange=update;
   choose(0);
   dialog.append(div('line',el('h2','','Message the chief'),button('Close','',()=>dialog.close())),
-    div('bold',title(r)),choices,notes,text('Message preview','small'),preview,actions);
+    div('bold',title(r)),choices,sessions,notes,text('Message preview','small'),preview,actions);
   dialog.onclose=()=>dialog.remove();
   document.body.append(dialog);
   dialog.showModal();
@@ -319,6 +342,9 @@ function intro(r) {
       messageTarget(r,r.review_head)?button('Message the chief','',()=>compose(r)):null));
   if (r.current&&!terminal.includes(r.status)) card.append(div('note active',el('strong','','Current work'),r.current));
   if (r.batch?.phase==='execute') card.append(div('meta',code(r.branch),text('Independent branch · Combined changes untested')));
+  if (r.combined.length) card.append(div('note active',el('strong','','Combined branch · '+r.combined.length+' items'),
+    div('',r.combined_ids.filter(Boolean).join(' · ')),
+    div('meta',...r.combined.map(s=>code('Item '+s.number+' · '+s.candidate)))));
   if (r.batch?.overlaps.length) card.append(div('note warn','Shared files in the plans · '+r.batch.overlaps.join(', ')+'. Check for conflicts during PR review.'));
   if (r.status==='planned') card.append(planPanel(r));
   if (idle(r)) card.append(div('note warn','No board update for over five minutes. The runner may still be busy or may have stopped.'));

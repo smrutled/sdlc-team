@@ -84,7 +84,7 @@ class BatchTests(unittest.TestCase):
         def provider(args, directory):
             self.calls.append(directory)
             self.options.append(args)
-            return Team(directory, self.barrier, self.fail)
+            return Team(directory if directory.parent != self.runs else Path("combined-1"), self.barrier, self.fail)
         self.enterContext(patch("sdlc_team.__main__.CopilotModel", side_effect=provider))
 
     def test_worker_requires_opt_in_for_skills_and_keeps_shell_and_file_access_denied(self):
@@ -379,6 +379,88 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(git(self.repo, "worktree", "list", "--porcelain").count(b"worktree "), 1)
         (Path(monitor["selected"]["folder"]) / "candidate.diff").write_text("substituted")
         self.assertEqual(snapshot(self.runs, monitor["selected"]["id"], changes=True), {"verified": False})
+
+    def test_combining_conflicting_items_preserves_sources_and_blocks_handoff(self):
+        planned = self.invoke()
+        result = self.command("execute", planned.name)
+        flags = [planned.name, "--combine-from", result.name, "--only", 1, 2]
+        self.assertIsNone(self.command("execute", *flags, "--check"))
+        key = json.loads(self.output)["combine_key"]
+        self.assertIsNone(self.command("execute", *flags, "--combine-key", "stale", code=2))
+        failed = self.command("execute", *flags, "--combine-key", key, code=2)
+        self.assertIn("conflict in common.cpp", self.output)
+        self.assertFalse((failed / "handoff.json").exists())
+        self.assertEqual(run_report(failed)["status"], "blocked")
+        for row in batch_status(result):
+            self.assertTrue(run_report(Path(row["run"]))["evidence_checked"])
+        (Path(batch_status(result)[0]["run"]) / "candidate.diff").write_text("changed")
+        self.assertIsNone(self.command("execute", *flags, "--check", code=2))
+        self.assertIn("Saved diff", self.output)
+
+    def test_selected_cpp_commits_get_one_fresh_review_and_combined_checks(self):
+        self._selected_cpp(False)
+
+    def test_separate_success_does_not_cover_a_combined_regression(self):
+        self._selected_cpp(True)
+
+    def _selected_cpp(self, fail_together):
+        (self.repo / "common.cpp").write_text(
+            ("\n" * 12).join(f"int f{n}() {{ return -{n}; }}" for n in (1, 2, 3)) +
+            "\nint main() { return f1() == 1 || f3() == 3 ? 0 : 1; }\n")
+        git(self.repo, "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-am", "Three functions")
+        write_json(self.input, [issue(1), issue(2), issue(3)])
+        checks = [{"name": "Check scope", "argv": ["{python}", "-c",
+                   "s=open('common.cpp').read();assert 'return -2;' in s and ('return 1;' in s or 'return 3;' in s)"]}]
+        if fail_together:
+            checks[0]["argv"][-1] += ";assert not ('return 1;' in s and 'return 3;' in s)"
+        elif os.name == "nt" and find_vs_installation():
+            env = vs_dev_environment("x64")
+            cl = shutil.which("cl", path=next(v for k,v in env.items() if k.upper()=="PATH"))
+            if cl:
+                checks.extend([{"name": "Compile", "argv": [cl, "/nologo", "common.cpp", "/Fe:check.exe"]},
+                               {"name": "Run", "argv": ["{checkout}/check.exe"]}])
+                write_json(self.profile, {"checks": checks, "vs_dev_env": "x64"})
+        if len(checks) == 1:
+            write_json(self.profile, {"checks": checks})
+        original = Team.complete
+        reviews = []
+
+        def independent(team, prompt, payload, **options):
+            response = json.loads(original(team, prompt, payload, **options))
+            if "edits" in response:
+                response["edits"][0]["old"] = f"return -{team.number};"
+            if "coverage" in response and len(response["coverage"]) == 2:
+                reviews.append(json.loads(payload)["candidate_files"]["common.cpp"])
+                response["coverage"][1]["quote"] = "return 3;"
+            return json.dumps(response)
+
+        with patch.object(Team, "complete", independent):
+            planned = self.invoke()
+            result = self.command("execute", planned.name, "--only", 1, 3)
+            flags = [planned.name, "--combine-from", result.name, "--only", 1, 3]
+            self.assertIsNone(self.command("execute", *flags, "--check"))
+            preview = json.loads(self.output)
+            self.assertEqual([i["number"] for i in preview["items"]], [1, 3])
+            if fail_together:
+                combined = self.command("execute", *flags, "--combine-key", preview["combine_key"], code=2)
+                self.assertFalse(reviews)
+                self.assertIn("Required checks failed", self.output)
+                self.assertFalse((combined / "handoff.json").exists())
+                self.assertFalse(run_report(combined)["evidence_checked"])
+                return
+            combined = self.command("execute", *flags, "--combine-key", preview["combine_key"])
+        report = run_report(combined)
+        self.assertTrue(report["evidence_checked"])
+        self.assertEqual([i["ticket_id"] for i in report["issues"]], ["1", "3"])
+        self.assertEqual(len(reviews), 1)
+        self.assertTrue(all(f"return {n};" in reviews[0] for n in (1, -2, 3)))
+        self.assertEqual(len(report["last_attempt"]["checks"]), len(checks))
+        self.assertEqual(snapshot(self.runs)["selected"]["combined_ids"], ["1", "3"])
+        self.assertEqual(len(report["reviewer_assessments"]), 2)
+        log = git(combined / "candidate", "log", "--format=%B", "-2").decode()
+        for row in batch_status(result):
+            self.assertIn(row["candidate"], log)
+        git(self.repo, "bundle", "verify", str(combined / "candidate.bundle"))
 
     def test_input_guards_do_not_execute_or_drop_records(self):
         for opts in (["--teams", 0], ["--builds", 17], ["--only", 1], ["--batch", self.input]):

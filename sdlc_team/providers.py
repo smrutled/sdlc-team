@@ -25,6 +25,7 @@ class Completion:
     text: str
     model: str | None
     skills: tuple[str, ...] = ()
+    session_id: str | None = None
 
 
 class TruncatedReply(Blocked):
@@ -318,10 +319,19 @@ def copilot_events(output):
 
 def copilot_completion(output, requested):
     answer = None
+    session_id = None
     completed_model = None
     pending = {}
     skills = []
     for event_type, data in copilot_events(output):
+        if event_type == "session.start" and data.get("sessionId") is not None:
+            value = data["sessionId"]
+            if (not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value)
+                    or session_id is not None or data.get("alreadyInUse") is True):
+                raise Blocked("Copilot did not identify a single independent session")
+            session_id = value
+        if event_type == "session.resume":
+            raise Blocked("A worker unexpectedly resumed a previous Copilot session")
         # Discovery alone does not show use. Record only completed skill calls, never their contents.
         call = data.get("toolCallId")
         if isinstance(call, str) and call:
@@ -353,7 +363,7 @@ def copilot_completion(output, requested):
         raise Blocked(f"Copilot requested {requested!r}, but reported {reported!r}. Check model access with /model")
     if requested != "auto" and answer.get("model") and answer["model"] != requested:
         raise Blocked(f"Copilot requested {requested!r}, but the final answer reported {answer['model']!r}")
-    return Completion(answer["content"], reported if isinstance(reported, str) else None, tuple(skills))
+    return Completion(answer["content"], reported if isinstance(reported, str) else None, tuple(skills), session_id)
 
 
 class CopilotModel:
@@ -381,11 +391,13 @@ class CopilotModel:
         self.worker_skills = getattr(args, "worker_skills", False)
         self.command.append("--available-tools=skill" if self.worker_skills else "--deny-tool=skill")
 
-    def complete(self, role, payload, *, model=None, reasoning_effort=None):
+    def complete(self, role, payload, *, model=None, reasoning_effort=None, session_name=None):
         requested = model or self.model
         validate_copilot_model(requested)
         effort = reasoning_effort if reasoning_effort is not None else getattr(self, "reasoning", None)
         cmd = [*self.command, f"--model={requested}"]
+        if session_name:
+            cmd.append(f"--name={session_name}")
         if effort:
             validate_copilot_reasoning_effort(effort)
             # Copilot CLI rejects --reasoning-effort when --model=auto is selected.

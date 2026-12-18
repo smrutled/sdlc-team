@@ -14,6 +14,7 @@ from .common import Blocked, read_json
 from .delivery import delivery
 from .report import check_plan_files, run_report
 from .saved_plans import PLAN_ID
+from .sessions import summaries
 
 
 ASSETS = Path(__file__).with_name("dashboard_assets")
@@ -103,6 +104,8 @@ def _overview(folder, board, stamp, run_id):
     except BAD_DATA:
         outcome = {"status": "invalid"}
     return {"id": run_id, "plan_id": _text(board.get("plan_id")),
+            "combined_ids": [_text(i.get("ticket_id"), 70) for i in board.get("issues", [])
+                             if board.get("combination") and isinstance(i, dict)],
             "current": _text(active.get("current"), 120) or " · ".join(working[:2]),
             "updated": stamp // 1_000_000, "run": folder.name,
             "batch": _batch(folder, board),
@@ -130,6 +133,11 @@ def _plan_preview(root, folder, board):
 
 
 def _details(folder, board):
+    combined = board.get("combination")
+    sources = []
+    if combined and PLAN_ID.fullmatch(combined["execution"]):
+        sources = [{"number": s["number"], "candidate": _text(s.get("candidate"), 12)}
+                   for s in combined["items"] if type(s["number"]) is int]
     rounds = [_round(board["baseline"], 0)] if board.get("baseline") else []
     rounds.extend(_round(item, i) for i, item in enumerate(board.get("attempts", []), 1))
     if active := board.get("in_progress"):
@@ -148,6 +156,8 @@ def _details(folder, board):
               and event.get("kind") in ("stage", "task", "check", "review")
               and type(event.get("at")) is int and 0 < event["at"] < 10**14]
     return {"folder": str(folder), "rounds": rounds, "tickets": tickets, "activity": events,
+            "sessions": summaries(folder, board),
+            "combined": sources,
             "started": board.get("started_at") if type(board.get("started_at")) is int else None,
             "branch": _text(board.get("branch")),
             "review_head": _text(board.get("candidate"), 65) if board.get("status") == "ready_for_human_review" else "",
@@ -273,6 +283,15 @@ def snapshot(root, selected="", *, recheck=False, changes=False):
                             detail["approval_id"] = preview["id"]
                     except BAD_DATA:
                         continue
+        if (detail["batch"]["phase"] == "execute" and PLAN_ID.fullmatch(batch_dir.name)
+                and PLAN_ID.fullmatch(detail["plan_id"]) and batch_dir.parent == root
+                and (root / ".inputs" / (detail["plan_id"] + ".local.json")).is_file()):
+            for peer in detail["peers"]:
+                number = peer["batch"]["number"]
+                if (peer["status"] == "ready_for_human_review" and peer["plan_id"] == detail["plan_id"]
+                        and number > 0 and peer["run"] == f"{batch_dir.name}-{number:04d}"):
+                    peer["selectable"] = True
+                    detail["combine_from"] = batch_dir.name
     return {"runs": rows, "selected": detail, "skipped": skipped}
 
 

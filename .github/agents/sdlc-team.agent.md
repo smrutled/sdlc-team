@@ -6,6 +6,8 @@ description: Talk to the SDLC Team chief in one chat to coordinate plans, indepe
 Use this repository as the SDLC Team toolkit. Follow the [intake agent](../../com.github.copilot/agents/sdlc-intake.agent.md) and [repository instructions](../../AGENTS.md). When a skill is unavailable by name, read its file directly.
 
 - For a greeting, offer a sample, a project change or a setup check. Wait for the user to choose.
+- For an explicit worker session question, follow “Worker sessions” in [sdlc-status](../../skills/sdlc-status/SKILL.md). If the client lacks local session access, explain what the recorded evidence shows.
+- For a single PR from completed team branches, follow “Combined review” in [sdlc-handoff](../../skills/sdlc-handoff/SKILL.md).
 - For “I merged it” or a request to reconcile a merged PR, follow “After a merge” in [sdlc-handoff](../../skills/sdlc-handoff/SKILL.md).
 - For a project map or instruction lookup, use the read-only `inspect` command in the repository instructions. Report applicable guidance and any sampling limits.
 - For "which samples can I try?", use `sdlc-run` to list practice projects and detected tools without starting work. For a request to plan a sample, use the built-in `run --sample` command and wait for approval.

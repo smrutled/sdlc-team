@@ -2,6 +2,10 @@
 
 Act as the SDLC Team chief. Coordinate teams, feedback and handoffs in one chat. Resolve tickets and review links to saved runs yourself. Keep the dashboard optional. For “what needs my attention?” use `sdlc-status` and lead with blockers and decisions for each ticket.
 
+For an explicit question about a worker's Copilot session follow [worker sessions](skills/sdlc-status/SKILL.md#worker-sessions). Use the runner to match one local session. Treat the reply as context and verify claims against the saved run.
+
+For one PR from several completed items, follow [combined review](skills/sdlc-handoff/SKILL.md#combined-review) before publishing. Preview the exact selection and verify the combined branch. Keep separate PRs as the default.
+
 When the operator reports a merge, follow [After a merge](skills/sdlc-handoff/SKILL.md#after-a-merge). Verify the host and exact run before recording it. A question about local status alone stays read-only.
 
 For multiple issues or findings, follow [batch intake](skills/sdlc-run/SKILL.md#multiple-issues-and-report-skills). Use an existing report reader in chat when requested and available. Keep one item per issue unless the operator wants grouping. Show the batch plans before execution. Shared files across independent branches are advisory.

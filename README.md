@@ -26,6 +26,7 @@ With a project and ticket access set up, a conversation might go like this.
 | Start | “Plan APP-42 and APP-43 separately. Show me how you'll test each one.” |
 | Approve | “Run both plans in parallel.” |
 | Check progress | “What needs my attention? Show me what passed and what you couldn't verify.” |
+| Ask about a decision | “Read the APP-42 reviewer's session. What did it flag, and which tests support that?” |
 | Give feedback | “APP-42 still misses empty input. Plan a fix. Leave APP-43 alone.” |
 | Publish | “I reviewed APP-43. Open a draft PR against main.” |
 | After you merge | “I merged that PR. Check what landed and whether the other PRs have conflicts.” |
@@ -77,6 +78,22 @@ Keep the original ticket files, attachments, project and settings available. The
 The dashboard flags shared files. Teams can keep working on separate branches. Ask Copilot to open a PR for each verified item when you're ready. Leave merge conflicts for human review in your Git host. Each result covers its own commit. Check the combined code after other PRs land.
 
 [Batch commands and report-reader input](docs/runner.md#parallel-teams)
+
+### One PR from separate teams
+
+> Preview one PR for APP-42 and APP-44. Leave APP-43 alone.
+
+The chief finds the original branches, checks their evidence and shows exactly which commits would be combined. You can also select completed items on the dashboard and click **Copy combined PR preview**.
+
+> Combine that selection and verify it. Don't publish yet.
+
+The team cherry-picks those commits onto a new branch in a disposable checkout. It repeats the checks and requests a fresh review of the combined code. A conflict or failed check stops the handoff. The original branches stay intact. Once you've reviewed the new result, ask the chief to open one draft PR.
+
+### Ask about a worker's session
+
+Each Copilot call starts a fresh named session. Ask the chief about a particular worker or use **Message the chief → Ask about a session** on a new run. The dashboard lets you choose a specific reply, including a rejected attempt.
+
+The chief uses [Copilot CLI's local session history](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/chronicle) when available. Only a matching local session is eligible. Tests and Git records establish what happened. If the client cannot access the session, the chief can still explain the saved evidence.
 
 ## Watch progress live
 

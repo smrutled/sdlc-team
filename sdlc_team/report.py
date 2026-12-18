@@ -11,6 +11,7 @@ from .evidence import check_ctest, digest
 from .job import validate_checks, validate_limits
 from .protocol import review
 from .repository import Snapshot, diff, git, head
+from .sessions import summaries
 
 
 def check_plan_files(root, board):
@@ -85,7 +86,7 @@ def recent_runs(root, issue=None, source=None, *, commit=None, run_id=None):
                 or (run_id is not None and folder.name != run_id)):
             continue
         rows.append({"run": str(folder), "ticket_id": board.get("ticket_id"), "ticket_source": board.get("ticket_source"),
-                     **{k: board[k] for k in ("batch", "issues", "plan_id") if k in board},
+                     **{k: board[k] for k in ("batch", "issues", "plan_id", "combination") if k in board},
                      "sample": board.get("sample"), "project": board.get("project"), "goal": board.get("goal"),
                      "status": board["status"], "base": board.get("base"), "candidate": board.get("candidate"),
                      **_delivery_summary(folder, board)})
@@ -248,6 +249,8 @@ def check_ready_evidence(root, board, *, include_diff=False):
         raise Blocked("Ticket identity differs between the plan, board and handoff")
     if handoff.get("target_branch") != job.get("target_branch"):
         raise Blocked("The handoff target branch differs from the approved plan")
+    if handoff.get("combination") != board.get("combination"):
+        raise Blocked("The combined branch sources differ from the handoff")
     refs = git(repo, "bundle", "list-heads", str((root / "candidate.bundle").resolve()))
     if refs.decode().splitlines() != [f"{candidate} refs/heads/{board['branch']}"]:
         raise Blocked("Bundle does not contain the verified candidate branch")
@@ -304,6 +307,8 @@ def run_report(root, *, include_diff=False):
         result["ticket_id"] = board.get("ticket_id")
         result["ticket_source"] = board.get("ticket_source")
         result["run"] = str(root)
+        if board.get("copilot_sessions"):
+            result["sessions"] = summaries(root, board)
         result["evidence_checked"] = False
         if board["status"] == "planned":
             if (board["attempts"] or board["candidate"] or "baseline" in board
@@ -312,7 +317,7 @@ def run_report(root, *, include_diff=False):
             result["outcome"] = ("Plan only. No implementation, baseline, build or tests ran in this run. "
                                  "Every listed test or fault is a requirement. No bug has been reproduced here.")
         for key in ("error", "questions", "baseline", "project", "goal", "sample", "batch", "issues", "plan_id",
-                    "restored_repair",
+                    "restored_repair", "combination",
                     "provider", "model", "role_models", "role_reasoning_effort"):
             if key in board:
                 result[key] = board[key]

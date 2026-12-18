@@ -6,6 +6,12 @@ For chat setup, start with [the quick start](../README.md). Run commands in this
 
 `python -m sdlc_team doctor` checks local prerequisites. Add `--repo <folder>` to inspect a specific project's tracked filenames and test profile. `python -m sdlc_team setup` offers a no-change exit, a saved project or advanced options. `python -m sdlc_team setup --advanced` opens model and integration settings directly. See [project setup](rollout.md) for optional per-user storage. Pass `--settings <saved-file>` to a `run` invocation to use saved options. A changed or substituted pinned test profile requires a fresh review in setup. A saved test profile applies only to its saved project checkout. Output, review, and approval rules are the same with or without a settings file.
 
+## Native Copilot sessions
+
+Each headless planning, QA, editing, repair and review call runs in a fresh Copilot CLI process with a name derived from the run, call and retry number. The runner uses the session ID reported by Copilot. It never resumes a model conversation to retry a reply. Team branches live in runner-managed worktrees. Workers receive scoped inputs in a separate directory and the runner applies validated edits to the worktrees. The chief can use native subagents for independent plan critiques without granting write access.
+
+`python -m sdlc_team sessions <run-directory>` matches the run and model records against `copilot sessions list --local --cwd <run-copilot-directory> --json --limit 100` in the current profile. Only an exact UUID, name and directory match returns a session ID. This command reads metadata only. Session syncing is disabled for runner calls. Copilot itself may retain prompts and replies locally. Use approved data only. Renamed sessions, another profile, older versions or a missing local index may prevent lookup. The chief's [session instructions](../skills/sdlc-status/SKILL.md#worker-sessions) limit history requests to one original assistant response and exclude raw user prompts.
+
 ## Parallel teams
 
 Use a clean checkout and the same approved project profile for the whole batch. A batch plans by default. From the toolkit folder, for example,
@@ -76,6 +82,12 @@ The sidebar lists up to 30 recent runs plus any pinned run. Selecting a batch sh
 The check counts come from the selected verification attempt. Only parsed test reports supply test counts. **Recheck evidence** calls the same local checks as `report` for a completed handoff, including Git and the saved proof files. The result is valid at the displayed time. Repeat it after any changes. Ask Copilot for the status report to investigate failures. The dashboard cannot approve, run or publish changes.
 
 **Review changes** requests the verified diff only when clicked. The browser renders 250 lines per page. Internal line references count the saved unified diff from one, including headers. Feedback stays in memory for that tab and candidate. Resolve it with `recent --run-id <name> --commit <full-sha>`, then check the exact run with `report`. Verify the destination and look for an existing PR before publishing. Keep the dashboard URL private because it grants access to reviewed source changes.
+
+## Combine completed items
+
+Use [the chief's combined review workflow](../skills/sdlc-handoff/SKILL.md#combined-review) with 2–12 verified items from one saved execution. `execute PLAN --combine-from EXECUTION --only 1 3 --check` validates the original plans, clean base checkout, selected evidence, approved paths and linear commit histories. Its fingerprint pins the exact selection. Replace `--check` with `--combine-key KEY` after approval. This local operation imports each verified bundle and cherry-picks the commits in original item order. The runner keeps source commit IDs, reruns the approved checks and requests fresh independent review with no automated repairs. Publication is separate.
+
+The normal acceptance, QA and review size limits still apply. A changed base, incompatible QA inputs or item-specific mutation criteria require a new combined plan or separate submissions. A conflict leaves its disposable checkout for diagnosis. No original branch is changed. A local receipt cannot detect a remote merge that has not yet been reported.
 
 ## Repository scan
 

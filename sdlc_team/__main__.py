@@ -69,6 +69,8 @@ def parse_args(argv=None):
     execute.add_argument("--runs", type=Path, help="Original private runs folder")
     execute.add_argument("--check", action="store_true", help="Check inputs only, without models, edits or builds")
     execute.add_argument("--only", type=int, nargs="+", help="Approved batch item numbers")
+    execute.add_argument("--combine-from", help="Cherry-pick selected verified items from this batch execution ID")
+    execute.add_argument("--combine-key", help="Exact combination fingerprint returned by --check")
     execute.add_argument("--teams", type=int, help="Override the saved concurrent team limit")
     execute.add_argument("--builds", type=int, help="Override the saved concurrent build limit")
     execute.add_argument("--repairs", type=int, help="Override the saved repair budget (0–6)")
@@ -104,6 +106,9 @@ def parse_args(argv=None):
     recent.add_argument("--run-id", help="Match the exact run folder name, including batch item suffix")
     report = commands.add_parser("report", help="Check saved run evidence and summarize it for chat")
     report.add_argument("run_dir", type=Path)
+    sessions = commands.add_parser("sessions", help="Match this run's workers to local Copilot sessions")
+    sessions.add_argument("run_dir", type=Path)
+    sessions.add_argument("--copilot-exe", default="copilot")
     merge = commands.add_parser("record-merge", help="Verify a reported merge against a fresh target checkout")
     merge.add_argument("run_dir", type=Path)
     merge.add_argument("--repo", required=True, type=Path, help="Checkout of the destination repository")
@@ -179,6 +184,11 @@ def main():
 
             print(json.dumps(batch_status(args.directory.resolve()), indent=2))
             return 0
+        if args.command == "sessions":
+            from .sessions import local_sessions
+
+            print(json.dumps(local_sessions(args.run_dir.resolve(), executable=args.copilot_exe), indent=2))
+            return 0
         if args.command == "record-merge":
             from .delivery import record_merge
 
@@ -215,10 +225,19 @@ def main():
             return 0
         saved = args.command == "execute"
         check_only = saved and args.check
+        combination = args.combine_from if saved else None
+        key = args.combine_key if saved else None
+        if key is not None and not combination:
+            raise Blocked("Use --combine-key only with --combine-from")
+        if combination is not None and (not combination or not args.only or len(args.only) < 2
+                or any(v is not None for v in (args.teams, args.builds, args.repairs))):
+            raise Blocked("To combine, select at least two items with --only and omit team, build and repair overrides")
         if saved:
             args = restore(args, parse_args(["run"]))
         tickets = args.ticket or args.ticket_json or args.ticket_md or []
         batch = bool(args.batch or len(tickets) > 1)
+        if combination and not batch:
+            raise Blocked("Only independent items in a saved batch can be combined")
         inputs = capture(args) if args.plan_only or batch else None
         if args.batch:
             if len(args.batch) != 1:
@@ -268,6 +287,21 @@ def main():
             raise Blocked("Place --runs outside the target repository")
         run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
         run_dir = root / run_id
+        if combination:
+            from .combine import prepare
+
+            spec = prepare(args, tickets, repo, root, combination)
+            if check_only:
+                print(json.dumps(spec.preview(), indent=2))
+                return 0
+            if key != spec.key:
+                raise Blocked("Preview the exact selection with --check and pass its unchanged --combine-key")
+            run_dir.mkdir(parents=True)
+            print(f"Combined run directory: {run_dir}", flush=True)
+            workflow = spec.workflow(args, repo, run_dir)
+            workflow.provider = CopilotModel(args, run_dir)
+            workflow.execute()
+            return 0
         if batch:
             from .batch import run_batch
 

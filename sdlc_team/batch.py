@@ -58,11 +58,11 @@ def _groups(args, paths):
                 raise Blocked("Use Markdown or JSON tickets in a batch")
 
 
-def batch_jobs(args, paths):
+def batch_jobs(args, paths, *, groups=None):
     jobs = {}
     seen = set()
     try:
-        for number, group in enumerate(_groups(args, paths), 1):
+        for number, group in enumerate(_groups(args, paths) if groups is None else groups, 1):
             for ticket, criteria in group:
                 identity = (ticket.get("ticket_source"), ticket.get("ticket_id") or fingerprint([ticket, criteria]))
                 if identity in seen:

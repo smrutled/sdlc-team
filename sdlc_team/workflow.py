@@ -23,7 +23,8 @@ from .evidence import digest
 from .guidance import size
 from .job import validate_limits
 from .orientation import Orientation
-from .providers import Completion, TruncatedReply, json_reply
+from .providers import Completion, CopilotModel, TruncatedReply, json_reply
+from .sessions import session_name
 from .report import check_plan_files, check_ready_evidence
 from .repository import Snapshot, checkout_changed, clone, commit_changes, diff, git, head, repo_git_author
 
@@ -189,13 +190,19 @@ class Workflow:
             call_options["reasoning_effort"] = self.role_reasoning_effort[role]
         for number in (1, 2, 3):
             hint = "Return a corrected complete JSON response."
+            if isinstance(self.provider, CopilotModel):
+                call_options["session_name"] = session_name(self.run_dir.name, name, number)
+            session = None
             try:
                 reply = self.provider.complete(instructions, json.dumps(payload, ensure_ascii=False), **call_options)
                 if isinstance(reply, Completion):
+                    if reply.session_id and call_options.get("session_name"):
+                        session = {"role": role, "call": name, "attempt": number, "session_id": reply.session_id}
                     write_json(self.run_dir / f"model-{name}-{number}.json", {
                         "role": role, "requested_model": self.role_models.get(role, self.board["model"]),
                         "reported_model": reply.model,
                         "skill_calls": list(reply.skills),
+                        **(session or {}),
                     })
                     raw = reply.text
                 else:
@@ -221,13 +228,25 @@ class Workflow:
                     failure = error
                 else:
                     write_json(self.run_dir / f"{name}.json", response)
+                    if session:
+                        self.record_session(session, True)
                     return result
+                if session:
+                    self.record_session(session, False)
             if raw:
                 write_text(self.run_dir / f"invalid-{name}-{number}.txt", raw)
             if number == 3:
                 raise Blocked(f"{name} did not produce a complete, valid response: {failure}. "
                               "Narrow the ticket if the reply is too large.") from failure
             payload = {**payload, "validation_error": str(failure), "retry_instruction": hint}
+
+    def record_session(self, session, accepted):
+        with self._board_lock:
+            records = self.board.setdefault("copilot_sessions", [])
+            if any(row["session_id"] == session["session_id"] for row in records):
+                raise Blocked("Copilot reused a worker session ID")
+            records.append({**session, "accepted": accepted})
+            self.save()
 
     def plan(self, snapshot, previous, scan):
         self.stage("planning")
@@ -973,6 +992,10 @@ class Workflow:
                           "the combined changes before merging."])
             for path in self.board["batch"]["overlaps"]:
                 lines.append(f"- Another item also plans to use `{path}`.")
+        if "combination" in self.board:
+            lines.extend(["", "## Combined review", "", "The checks and review below cover the combined branch."])
+            for source in self.board["combination"]["items"]:
+                lines.append(f"- Item {source['number']} · source candidate `{source['candidate']}`")
         lines.extend(["", "## Acceptance criteria and reviewer judgments", ""])
         for item in sorted(verdict["coverage"], key=lambda entry: entry["criterion"]):
             number = item["criterion"]
@@ -998,7 +1021,8 @@ class Workflow:
         write_json(self.run_dir / "handoff.json", {
             "title": title, "description": document, "ticket_id": self.job.get("ticket_id"),
             "ticket_source": self.job.get("ticket_source"),
-            **({"issues": self.job["issues"]} if self.batch else {}),
+            **({"issues": self.job["issues"]} if "issues" in self.job else {}),
+            **({"combination": self.board["combination"]} if "combination" in self.board else {}),
             "source_branch": self.branch, "target_branch": self.job.get("target_branch"),
             "base_commit": base, "verified_commit": commit, "checks": record["checks"],
             "review": record["review"],
